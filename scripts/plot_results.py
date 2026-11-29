@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
+from matplotlib.colors import ListedColormap, BoundaryNorm
 import seaborn as sns
 
 CARRIER_F0 = 6.5  # dimensionless carrier frequency f0 * L / c
@@ -332,6 +333,184 @@ def plot_study2(data_dir: Path, out_dir: Path) -> None:
         plt.close(fig)
 
 
+def plot_study3(data_dir: Path, out_dir: Path) -> None:
+    s3 = data_dir / "study3"
+    conv_fp = s3 / "study3_convergence.csv"
+    lay_fp = s3 / "study3_layers.csv"
+    fld_fp = s3 / "study3_fields.csv"
+    s11_fp = s3 / "study3_s11_probes.csv"
+    tol_fp = s3 / "study3_tolerance_audit.csv"
+
+    if conv_fp.exists():
+        df = pd.read_csv(conv_fp)
+        fig, axes = plt.subplots(2, 2, figsize=(11.8, 8.2), constrained_layout=True)
+
+        ax = axes[0, 0]
+        ax.plot(df["epoch"], df["total_loss"], label="total")
+        ax.plot(df["epoch"], df["L_eroded"], linestyle="--", alpha=0.8, label="eroded (TM 0 deg)")
+        ax.plot(df["epoch"], df["L_nominal"], linestyle="-.", alpha=0.85, label="nominal (TM 0 deg)")
+        ax.plot(df["epoch"], df["L_dilated"], linestyle=":", alpha=0.8, label="dilated (TM 0 deg)")
+        ax.set_xlabel("epoch")
+        ax.set_ylabel("loss (dimensionless)")
+        ax.set_title("Study 3: objective & fabrication triplet")
+        ax.legend(frameon=False, fontsize=9)
+
+        ax = axes[0, 1]
+        ax.plot(df["epoch"], df["A_tm0"], label="TM 0 deg")
+        ax.plot(df["epoch"], df["A_tm30"], linestyle="--", label="TM 30 deg")
+        ax.plot(df["epoch"], df["A_tm45"], linestyle="-.", label="TM 45 deg")
+        ax.plot(df["epoch"], df["A_te0"], linestyle=":", linewidth=2.0, label="TE 0 deg")
+        ax.set_xlabel("epoch")
+        ax.set_ylabel("absorption A = 1 - R (PEC-backed)")
+        ax.set_ylim(0.0, 1.03)
+        ax.set_title("Study 3: multi-angle & dual-pol absorption")
+        ax.legend(frameon=False, fontsize=9)
+
+        ax = axes[1, 0]
+        ax.plot(df["epoch"], df["grayness"], label="geometry grayness")
+        ax.plot(df["epoch"], df["discreteness"], linestyle="--", label="material simplex impurity")
+        ax.plot(df["epoch"], df["vol_frac"], linestyle="-.", label="window fill fraction")
+        ax.axhline(0.50, color="tab:green", linestyle=":", alpha=0.5, label="fill cap (0.50)")
+        ax.set_xlabel("epoch")
+        ax.set_ylabel("dimensionless value")
+        ax.set_title("Study 3: binarization, material convergence & fill")
+        ax.legend(frameon=False, fontsize=8.5)
+
+        ax = axes[1, 1]
+        ax.plot(df["epoch"], df["areal_mass"], label="areal mass index")
+        ax.plot(df["epoch"], df["areal_cost"], linestyle="--", label="areal cost index")
+        ax2 = ax.twinx()
+        l3, = ax2.plot(df["epoch"], df["peak_temp"], color="tab:red", linestyle="-.", label="peak dT (cap 0.12)")
+        ax.set_xlabel("epoch")
+        ax.set_ylabel("mass / cost index")
+        ax2.set_ylabel("peak dT (norm.)")
+        ax.set_title("Study 3: mass, cost & thermal response")
+        h1, lab1 = ax.get_legend_handles_labels()
+        ax.legend(h1 + [l3], lab1 + ["peak dT (cap 0.12)"], frameon=False, fontsize=8.5)
+
+        fig.savefig(out_dir / "01_study3_convergence.png", dpi=180)
+        plt.close(fig)
+
+    if fld_fp.exists():
+        df = pd.read_csv(fld_fp)
+        xs, ys, mat_id = reshape_grid(df, "mat_id")
+        _, _, rho_n = reshape_grid(df, "rho_nominal")
+        _, _, rho_e = reshape_grid(df, "rho_eroded")
+        _, _, rho_d = reshape_grid(df, "rho_dilated")
+        _, _, ez0 = reshape_grid(df, "ez_rms_tm0")
+        _, _, ez45 = reshape_grid(df, "ez_rms_tm45")
+        _, _, temp = reshape_grid(df, "temperature")
+
+        scale = CARRIER_F0
+        xs_w = xs * scale
+        ys_w = ys * scale
+        extent = [xs_w[0], xs_w[-1], ys_w[0], ys_w[-1]]
+
+        # Discrete colormap: -1=Air, 0=PTFE_Foam, 1=Carbon_Epoxy, 2=SiC_Ceramic, 3=Graphite_Ferrite, 4=PEC
+        mat_cmap = ListedColormap(["#f8fafc", "#93c5fd", "#475569", "#ea580c", "#581c87", "#cbd5e1"])
+        mat_norm = BoundaryNorm([-1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5], mat_cmap.N)
+
+        fig, axes = plt.subplots(1, 4, figsize=(16.8, 4.4), constrained_layout=True)
+
+        im0 = axes[0].imshow(mat_id, origin="lower", extent=extent, cmap=mat_cmap, norm=mat_norm, interpolation="nearest")
+        if rho_e.min() < 0.5 < rho_e.max():
+            axes[0].contour(xs_w, ys_w, rho_e, levels=[0.5], colors="#0284c7", linewidths=0.75)
+        if rho_d.min() < 0.5 < rho_d.max():
+            axes[0].contour(xs_w, ys_w, rho_d, levels=[0.5], colors="#dc2626", linewidths=0.75, linestyles="--")
+        draw_study1_overlays(axes[0], scale, show_pec_fill=False)
+        if lay_fp.exists():
+            ldf = pd.read_csv(lay_fp)
+            for _, row in ldf.iterrows():
+                axes[0].axvline(float(row["x_min"]) * scale, color="#0f172a", linewidth=0.65, linestyle="--", alpha=0.55)
+        axes[0].set_title("Layer-locked materials + contours")
+        axes[0].set_xlabel(r"$x / \lambda_0$")
+        axes[0].set_ylabel(r"$y / \lambda_0$")
+        cbar0 = fig.colorbar(im0, ax=axes[0], fraction=0.046, ticks=[-1, 0, 1, 2, 3, 4])
+        cbar0.ax.set_yticklabels(["Air", "PTFE", "C-Epoxy", "SiC", "Graphite", "PEC"], fontsize=8)
+
+        im1 = axes[1].imshow(ez0, origin="lower", extent=extent, cmap="magma")
+        if rho_n.min() < 0.5 < rho_n.max():
+            axes[1].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.65, alpha=0.85)
+        draw_study1_overlays(axes[1], scale, show_pec_fill=False)
+        axes[1].set_title("RMS |Ez| (TM 0 deg, snapped)")
+        axes[1].set_xlabel(r"$x / \lambda_0$")
+        axes[1].set_ylabel(r"$y / \lambda_0$")
+        fig.colorbar(im1, ax=axes[1], fraction=0.046, label="|Ez| rms (norm.)")
+
+        im2 = axes[2].imshow(ez45, origin="lower", extent=extent, cmap="magma")
+        if rho_n.min() < 0.5 < rho_n.max():
+            axes[2].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.65, alpha=0.85)
+        draw_study1_overlays(axes[2], scale, show_pec_fill=False)
+        axes[2].set_title("RMS |Ez| (TM 45 deg, snapped)")
+        axes[2].set_xlabel(r"$x / \lambda_0$")
+        axes[2].set_ylabel(r"$y / \lambda_0$")
+        fig.colorbar(im2, ax=axes[2], fraction=0.046, label="|Ez| rms (norm.)")
+
+        im3 = axes[3].imshow(temp, origin="lower", extent=extent, cmap="inferno")
+        if rho_n.min() < 0.5 < rho_n.max():
+            axes[3].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="cyan", linewidths=0.65, alpha=0.85)
+        draw_study1_overlays(axes[3], scale, show_pec_fill=False)
+        axes[3].set_title("Temperature rise dT (TM 0 deg)")
+        axes[3].set_xlabel(r"$x / \lambda_0$")
+        axes[3].set_ylabel(r"$y / \lambda_0$")
+        fig.colorbar(im3, ax=axes[3], fraction=0.046, label="dT (norm.)")
+
+        fig.suptitle(
+            r"Study 3 layer-locked multi-material periodic coating ($\lambda_0 = 0.154 L$; dashed vertical = ply boundaries)",
+            fontsize=10.5,
+        )
+        fig.savefig(out_dir / "02_study3_layers_fields.png", dpi=180)
+        plt.close(fig)
+
+    if s11_fp.exists() or tol_fp.exists():
+        fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.6), constrained_layout=True)
+
+        if s11_fp.exists():
+            df = pd.read_csv(s11_fp)
+            scat_cols = [c for c in df.columns if c.startswith("scat_")]
+            pec_cols = [c for c in df.columns if c.startswith("pec_")]
+            labels = {"tm_0": "TM 0 deg", "tm_30": "TM 30 deg", "tm_45": "TM 45 deg", "te_0": "TE 0 deg"}
+            for cname in ["tm_0", "tm_30", "tm_45", "te_0"]:
+                sub = df[df["case"] == cname].sort_values("step")
+                if sub.empty:
+                    continue
+                t = sub["t"].to_numpy()
+                dt = float(np.median(np.diff(t)))
+                n_fft = max(1024, 4 * len(t))
+                freqs = np.fft.rfftfreq(n_fft, d=dt)
+                p_scat = np.sum(np.abs(np.fft.rfft(sub[scat_cols].to_numpy(), n=n_fft, axis=0)) ** 2, axis=1)
+                p_pec = np.sum(np.abs(np.fft.rfft(sub[pec_cols].to_numpy(), n=n_fft, axis=0)) ** 2, axis=1)
+                band = (freqs >= 3.0) & (freqs <= 10.5) & (p_pec >= 0.02 * float(np.max(p_pec)))
+                if np.any(band):
+                    s11_db = 10.0 * np.log10(np.clip(p_scat[band] / np.maximum(p_pec[band], 1e-30), 1e-6, 10.0))
+                    axes[0].plot(freqs[band] / CARRIER_F0, s11_db, linewidth=1.8, label=labels[cname])
+            axes[0].axhline(-10.0, color="#64748b", linestyle="--", linewidth=1.0, label="-10 dB (90% abs)")
+            axes[0].axhline(-20.0, color="#94a3b8", linestyle=":", linewidth=1.0, label="-20 dB (99% abs)")
+            axes[0].set_xlabel(r"normalized frequency $f / f_0$  ($f_0 = 6.5\,c/L$)")
+            axes[0].set_ylabel(r"reflection loss $S_{11}$ (dB vs bare PEC)")
+            axes[0].set_ylim(-32.0, 2.0)
+            axes[0].set_title("Study 3: discrete-material spectral S11")
+            axes[0].legend(frameon=False, fontsize=8.5)
+
+        if tol_fp.exists():
+            tdf = pd.read_csv(tol_fp)
+            tdf["abs_pct"] = tdf["absorption"] * 100.0
+            case_order = ["tm_0", "tm_30", "tm_45", "te_0"]
+            var_order = ["nominal", "eroded", "dilated", "mat_-10%", "mat_+10%"]
+            piv = tdf.pivot(index="case", columns="variant", values="abs_pct").reindex(index=case_order, columns=var_order)
+            piv.index = ["TM 0 deg", "TM 30 deg", "TM 45 deg", "TE 0 deg"]
+            piv.plot(kind="bar", ax=axes[1], width=0.78)
+            axes[1].set_ylim(0.0, 118.0)
+            axes[1].set_ylabel("broadband absorption (%)")
+            axes[1].set_xlabel("")
+            axes[1].set_title("Study 3: manufacturing & material-drift audit")
+            axes[1].tick_params(axis="x", rotation=0)
+            axes[1].legend(frameon=False, fontsize=8.5, ncol=3, loc="upper center")
+
+        fig.savefig(out_dir / "03_study3_s11_tolerance.png", dpi=180)
+        plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Plot fractal-metasurfaces CSV results.")
     parser.add_argument("--data", type=Path, default=Path("outputs"))
@@ -345,6 +524,7 @@ def main() -> None:
     plot_study1_fields(args.data, args.out)
     plot_study1_s11_spectrum(args.data, args.out)
     plot_study2(args.data, args.out)
+    plot_study3(args.data, args.out)
 
 
 if __name__ == "__main__":

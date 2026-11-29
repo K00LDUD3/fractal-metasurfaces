@@ -117,3 +117,52 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 1. Study 1 final `grayness` ended at `~0.16` (up from `0.04` in Entry 2): a thin ~1-2 cell gray matching skin remains on the leading tips of the periodic wedges under `beta_max = 12.0` and `w_bin = 0.04`. Raising `beta_max` to `20-24` and ramping `w_bin` during the final polishing epochs will snap the front tips strictly binary `{0, 1}` (and give a clean binary-only benchmark for comparison).
 2. Oblique `TE` angles (`TE 30 deg`, `TE 45 deg`) were not included in the optimization loop yet (only `TE 0 deg`), and the geometry is still single-material + air (`eps_solid = 3.5`, `sigma_solid = 14.0`).
 3. Optional no-overhang / height-field constraint (`d(rho)/dx >= 0` toward the PEC backplate) would make the periodic wedges directly CNC-millable or moldable without internal undercuts.
+
+---
+
+## 2026-11-29 — Entry 4: Versioned graphs and Study 3 (layer-locked multi-material + fractal co-design)
+
+### Graph versioning layout
+- Preserved all previous figures in versioned directories instead of overwriting:
+  - `graphs/v1_freestanding_slab/` — Entry 2 (freestanding slab + IFS active emitters, restored from `e38de85`)
+  - `graphs/v2_tileable_pec_multiangle/` — Entry 3 (3-tile PEC-backed multi-angle single-material coating + Study 2)
+  - `graphs/v3_layered_multimaterial/` — Entry 4 (Study 3 layer-locked multi-material + fractal co-design)
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- Added Study 3 (`--study 3`, `run_study3_layered_multimaterial`):
+  - Divides the periodic PEC-backed coating (`x in [0.36, 0.60]`, 3 seamless `y` tiles) into 4 fixed-thickness depth plies (`0.06 L ~ 0.39 lambda_0` each, `>= 5` cells thick > `2 r_min`), each locked to one discrete material from a 4-material catalog:
+    - `PTFE_Foam` (`eps_r=2.1, sigma=0.5, kappa=6e-4, mass=1.1, cost=1.0`)
+    - `Carbon_Epoxy` (`eps_r=3.8, sigma=8.5, kappa=1.4e-3, mass=1.5, cost=1.4`)
+    - `SiC_Ceramic` (`eps_r=6.2, sigma=18.0, kappa=3.2e-3, mass=2.6, cost=3.2`)
+    - `Graphite_Ferrite` (`eps_r=8.5, sigma=36.0, kappa=4.0e-3, mass=4.2, cost=4.5`)
+  - Material logits start at `0` (unbiased 25% uniform mix per layer) and anneal via `softmax_material_weights` (`tau: 2.0 -> 0.12`) + `simplex_discreteness_penalty` alongside periodic `MultiScalePyramid2D` geometry (`beta: 1.5 -> 22.0`, ramped `w_bin`, `r_min = 2.5` cells, `RobustTriplet` eroded/nominal/dilated), `TM 0/30/45 deg` + `TE 0 deg`, thermal cap (`t_limit = 0.12`), fill cap (`0.50`), and areal mass/cost penalties (`w_mass = 0.025`, `w_cost = 0.020`).
+  - Added spatially varying solid-property Yee + thermal steppers (`step_coupled_tm_thermal_fields`, `step_coupled_te_thermal_fields`) differentiating w.r.t. both pixel geometry and per-layer material properties through `checkpointed_trajectory_and_backward`.
+  - Added post-optimization strictly-snapped discrete evaluation (`study3_layers.csv`, `study3_s11_probes.csv`, `study3_tolerance_audit.csv`) testing nominal, `eroded`, `dilated`, and `+/-10%` material batch property drift (`eps_r - 1` and `sigma` scaled by `0.90` / `1.10`) across all 4 angle/pol cases.
+  - Exported multi-material PBR 3D meshes (`multimaterial_coating.{ply,obj,stl,glb}`) with one separate named material group per catalog material used plus `metal_backplate`.
+
+### Local run results (`--study 3`, CUDA/f64, `96x96`, 3 tiles, 4 layers, 60 epochs, 420 steps)
+- Build: zero errors, zero warnings. Runtime: ~2 min 15 s.
+- Resource telemetry:
+  - `VRAM: exigence=151.8 MiB, jit_peak=41.1 MiB, free=3856.2/5795.3 MiB`
+  - `RAM: rss=230.9 MiB, exigence=123.3 MiB, host_ckpt=0.0 MiB`
+  - `IO: queue=0.0 MiB, written=13.04 MiB`
+- Discovered layer-locked stack (from unbiased uniform init, converged to exact one-hot `disc = 0.0000`):
+  - Layer 0 (`0.36-0.42`, front tips): `Carbon_Epoxy` (`p = 1.0`, fill `5.7%`)
+  - Layer 1 (`0.42-0.48`): `Graphite_Ferrite` (`p = 1.0`, fill `29.9%`)
+  - Layer 2 (`0.48-0.54`): `Graphite_Ferrite` (`p = 1.0`, fill `62.5%`)
+  - Layer 3 (`0.54-0.60`, PEC-bonded): `Graphite_Ferrite` (`p = 1.0`, fill `58.0%`)
+- Overall metrics:
+  - Loss: `0.8435 -> 0.1829` (brief binarization bump `0.1678 -> 0.1946` during `ep 20-40` as `beta` ramped to `22` and `w_bin` increased, then settled cleanly `0.1946 -> 0.1829` during polishing).
+  - Total window fill: `0.4048` (under `0.50` cap), `grayness = 0.1072` (down from `0.16` in Entry 3), `disc = 0.0000`, `areal_mass = 1.6510`, `areal_cost = 1.7651`, `open_edges = 0`.
+  - Geometry: self-supporting tapered periodic cones flush against the PEC backplate with zero internal voids.
+- Strictly-snapped discrete-material tolerance audit (`study3_tolerance_audit.csv`):
+  - `TM 0 deg`: nominal `94.4%` (`S11 < -10 dB` full band), eroded `87.7%`, dilated `94.1%`, `mat -10%` `94.4%`, `mat +10%` `94.3%`.
+  - `TM 30 deg`: nominal `96.0%` (`S11` down to `-18.6 dB`), eroded `84.6%`, dilated `90.8%`, `mat -10%` `96.1%`, `mat +10%` `95.7%`.
+  - `TM 45 deg`: nominal `92.3%` (`S11` down to `-16.4 dB`), eroded `73.6%`, dilated `80.0%`, `mat -10%` `92.7%`, `mat +10%` `91.6%`.
+  - `TE 0 deg`: nominal `94.3%` (`S11 < -10 dB` full band), eroded `87.1%`, dilated `95.1%`, `mat -10%` `94.4%`, `mat +10%` `94.2%`.
+  - Batch material drift (`+/-10%`) changed absorption by `< 0.7%` across all 4 cases.
+
+### Open observations / items for next iteration
+1. `eroded` absorption dropped more strongly at `TM 45 deg` (`92.3% -> 73.6%`) than at `TM 0 deg` (`94.4% -> 87.7%`) because `eroded`/`dilated` were only included in the optimization loss at `TM 0 deg` and the thin `Carbon_Epoxy` front cone tips (`5.7%` fill in Layer 0) pinched off under over-etching. Adding `eroded` at `TM 45 deg` into the optimization loss will tighten oblique fabrication robustness.
+2. Layers 1–3 all converged to `Graphite_Ferrite` because `w_mass = 0.025` and `w_cost = 0.020` allowed the optimizer to keep mass down via 40.5% fill while exploiting high `sigma` and high `kappa`. Enforcing a hard areal-mass ceiling (e.g. `areal_mass <= 1.0`) or stronger cost weighting will explore lighter 3- or 4-material cascades (`PTFE -> Carbon_Epoxy -> SiC`).
+3. Worst-case `peak_temp` reached `0.224` on `TM 30 deg` (`0.158` on `TM 0 deg`, `0.129` on `TE 0 deg`) due to shallower Joule absorption depth in high-`sigma` `Graphite_Ferrite`; raising `w_thermal` will enforce `Tpk <= 0.12` across oblique angles as well.

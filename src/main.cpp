@@ -10,11 +10,12 @@ namespace {
 void print_usage(const char *argv0) {
     std::cout
         << "Usage: " << argv0 << " [options]\n"
-        << "  --study <all|1|2>      Study selector (default: all)\n"
+        << "  --study <all|1|2|3>    Study selector (default: all)\n"
         << "  --backend <cuda|llvm>  Execution backend (default: cuda)\n"
         << "  --nx <int>             Grid cells along x and y (default: 96)\n"
-        << "  --tiles <int>          Periodic y-tile repeats for Study 1 (default: 3)\n"
-        << "  --vol-max <double>     Window solid fill ceiling for Study 1 (default: 0.50)\n"
+        << "  --tiles <int>          Periodic y-tile repeats for Studies 1 & 3 (default: 3)\n"
+        << "  --layers <int>         Material-locked depth layers for Study 3 (default: 4)\n"
+        << "  --vol-max <double>     Window solid fill ceiling for Studies 1 & 3 (default: 0.50)\n"
         << "  --epochs <int>         Optimization epochs per study (default: 60)\n"
         << "  --steps <int>          Coupled EM-thermal steps per rollout (default: 420)\n"
         << "  --seg <int>            Checkpointed segment length (default: 14)\n"
@@ -45,6 +46,26 @@ void dispatch_studies(const std::string &study, const metasurface::RunConfig &cf
                   << ", Tpk=" << s2.final_peak_temp
                   << ", D_B=" << s2.final_fractal_dim
                   << ", attr_entries=" << s2.attr_entries << "\n";
+    }
+    if (study == "all" || study == "3") {
+        auto s3 = metasurface::run_study3_layered_multimaterial<B>(cfg);
+        std::cout << "[study3] done: loss " << s3.init_loss << " -> " << s3.final_loss
+                  << ", A(TM0/30/45,TE0)=" << s3.abs_tm0 << "/" << s3.abs_tm30
+                  << "/" << s3.abs_tm45 << "/" << s3.abs_te0
+                  << ", snapped(nom/ero/dil/-10%/+10%)=" << s3.snapped_abs_tm0
+                  << "/" << s3.snapped_abs_eroded << "/" << s3.snapped_abs_dilated
+                  << "/" << s3.snapped_abs_mat_lo << "/" << s3.snapped_abs_mat_hi
+                  << ", vol=" << s3.final_vol_frac
+                  << ", gray=" << s3.final_grayness
+                  << ", disc=" << s3.final_discreteness
+                  << ", mass=" << s3.final_areal_mass
+                  << ", cost=" << s3.final_areal_cost
+                  << ", Tpk=" << s3.final_peak_temp
+                  << ", open_edges=" << s3.open_mesh_edges
+                  << ", layers=[";
+        for (size_t l = 0; l < s3.selected_layers.size(); ++l)
+            std::cout << s3.selected_layers[l] << (l + 1 < s3.selected_layers.size() ? " | " : "");
+        std::cout << "]\n";
     }
 }
 
@@ -81,6 +102,8 @@ int main(int argc, char **argv) {
             cfg.ny   = n;
         } else if (arg == "--tiles") {
             cfg.tile_repeats = static_cast<size_t>(std::stoull(require_value(i, arg)));
+        } else if (arg == "--layers") {
+            cfg.num_layers = static_cast<size_t>(std::stoull(require_value(i, arg)));
         } else if (arg == "--vol-max") {
             cfg.vol_max_window = std::stod(require_value(i, arg));
         } else if (arg == "--epochs") {
@@ -104,8 +127,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (study != "all" && study != "1" && study != "2") {
-        std::cerr << "Invalid --study value: " << study << " (expected all, 1, or 2)\n";
+    if (study != "all" && study != "1" && study != "2" && study != "3") {
+        std::cerr << "Invalid --study value: " << study << " (expected all, 1, 2, or 3)\n";
         return 1;
     }
     if (backend != "cuda" && backend != "llvm") {
