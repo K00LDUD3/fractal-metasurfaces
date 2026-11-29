@@ -69,3 +69,51 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 2. In Study 2's 1-step `DiagSession` attribution (`05_study2_attribution.png`), `ohmic_pml_loss` reported `0.0` across `Ez, Hx, Hy`:
    - Expected for a single explicit step because the diagnostic loss is evaluated on `target_zone` and `shadow_zone` (free space, where `sigma_v = 0` and `pml = 0`). Evaluating attribution over a short multi-step window (or including slab field energy in `L_dg`) will capture non-local damping sensitivity as well.
 3. Study 2 peak temperature (`0.2786`) is still above `t_limit = 0.12` at epoch 59 (though still trending downward); slightly stronger `w_thermal` or more epochs would tighten thermal compliance further.
+
+---
+
+## 2026-11-29 — Entry 3: Tileable periodic coating, PEC metal backplate, multi-angle TM+TE, S11 spectra, and labeled plots
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- Study 1 redesigned as a tileable periodic coating bonded to a flat metal (PEC + thermal sink) backplate at `x >= 0.60` (`coating window x in [0.36, 0.60]`, thickness `d = 0.24 L ~ 1.56 lambda_0`):
+  - Single periodic unit cell (`nx x ny_tile`, default `96 x 32`, `MultiScalePyramid2D` with `periodic = true` + periodic Helmholtz filter) seamlessly tiled 3x along `y` (`tile_gather_idx`), with Dr.Jit automatically scatter-adding gradients from all 3 tiles back into the unit cell.
+  - Added dual-polarization 2D TE-Maxwell (`Hz` on `CC`, `Ex` on `FY`, `Ey` on `FX` via `StaggeredGrid2D` dual curl operators) alongside TM-Maxwell.
+  - Added oblique plane-wave beam launcher (`make_oblique_beam` / `eval_oblique_source` with phased time delay `(y - y_src) * sin(theta)`).
+  - Calibrated reflection loss against a bare-PEC mirror reference rollout per angle/polarization (exact 0 dB mirror baseline, cancelling 2D spreading and oblique aperture factors).
+  - Optimized simultaneously across 6 branches per epoch: nominal `TM 0 deg`, `TM 30 deg`, `TM 45 deg`, `TE 0 deg` (70% smooth-max weight) plus fabrication-tolerance `eroded` / `nominal` / `dilated` at `TM 0 deg` (30% smooth-max weight).
+  - Fixed the Entry 2 volume-budget scaling bug by computing window-local solid fill fraction on the unit cell (`vol_max_window = 0.50`, `w_vol = 12.0`).
+  - Exported 11 transverse reflection-monitor probe time series (`study1_s11_probes.csv`) for multi-probe FFT `S11(f)` spectra in dB, and exported a two-material 3D mesh (`fractal_coating` + metallic `metal_backplate` group).
+  - Increased default `steps` to `420` (`segment_steps = 14`, `t_total = 1.392`) to cover the longer diagonal round-trip path at `45 deg`.
+- Study 2:
+  - Raised `w_thermal` from `10.0` to `28.0` for tighter hotspot suppression.
+  - Included `0.15 * u_dw` (slab EM energy) in the 1-step `DiagSession` diagnostic scalar so `ohmic_pml_loss` attribution is directly observable alongside Maxwell and thermal operators.
+- Plotting (`scripts/plot_results.py`):
+  - Labeled all spatial axes in free-space wavelengths (`x / lambda_0`, `y / lambda_0`, `lambda_0 = 0.154 L`) and added colorbar unit labels.
+  - Added dashed/hatched region overlays (incident source, `rx_monitor`, periodic tile seams, PEC backplate, target/shadow zones).
+  - Added `03_study1_s11_spectrum.png` plotting spectral reflection loss `S11` (dB vs bare PEC) and broadband absorption across `TM 0/30/45 deg` and `TE 0 deg`.
+
+### Local run results (`--study all`, CUDA/f64, `96x96`, 3 tiles, 60 epochs, 420 steps)
+- Build: zero errors, zero warnings. Total runtime: ~2 min 20 s.
+- Resource telemetry:
+  - `VRAM: exigence=76.6 MiB, jit_peak=40.8 MiB, free=4020.8/5795.3 MiB`
+  - `RAM: rss=215.8 MiB, exigence=107.5 MiB, host_ckpt=0.0 MiB`
+  - `IO: queue=0.0 MiB, written=21.56 MiB`
+- Study 1 (tileable PEC-backed multi-angle TM+TE coating):
+  - Monotonic loss reduction: `0.5366 -> 0.0972` (5.5x drop).
+  - Window fill fraction strictly enforced: `0.4951` (cap `0.50`, down from `0.935` in Entry 2).
+  - Broadband absorption across angles and polarizations at ~50% fill:
+    - `TM 0 deg`: `58.2% -> 95.2%` (`95.4%` on probe array; `S11 < -10 dB` across the entire `0.47-1.60 f0` band, dipping to `-17.5 dB`).
+    - `TM 30 deg`: `51.5% -> 94.7%` (`94.6%` on probes; `S11 < -10 dB` across nearly the full band, dipping to `-17.0 dB`).
+    - `TM 45 deg`: `38.0% -> 91.5%` (`91.3%` on probes; `S11 < -10 dB` over `0.68-1.28 f0`).
+    - `TE 0 deg`: `58.5% -> 94.3%` (`94.5%` on probes; `S11 < -10 dB` across the full band, dipping to `-17.3 dB`).
+  - Emergent geometry: seamless periodic wedge/cavity array bonded flush to the PEC backplate (no back-face notches), `H: 0.7500 -> 0.3583`, `D_B: 0.7891 -> 1.1088`, `open_edges = 0`.
+  - Thermal: `TM 0 deg` peak `dT` settled at `~0.123` (near `t_limit = 0.12`); worst-case across oblique `45 deg` / `TE` peaked at `0.1585`.
+- Study 2:
+  - Monotonic loss reduction: `1.0259 -> 0.5788`, steering selectivity `0.0828 -> 0.9867`.
+  - Peak temperature reduced further from `0.2786` (Entry 2) to `0.2175` with `w_thermal = 28.0`.
+  - `study2_attribution.csv` (`06_study2_attribution.png`) now shows non-zero sensitivity on all active operators including `ohmic_pml_loss(Ez) = 8.55e-06`.
+
+### Open observations / items for next iteration
+1. Study 1 final `grayness` ended at `~0.16` (up from `0.04` in Entry 2): a thin ~1-2 cell gray matching skin remains on the leading tips of the periodic wedges under `beta_max = 12.0` and `w_bin = 0.04`. Raising `beta_max` to `20-24` and ramping `w_bin` during the final polishing epochs will snap the front tips strictly binary `{0, 1}` (and give a clean binary-only benchmark for comparison).
+2. Oblique `TE` angles (`TE 30 deg`, `TE 45 deg`) were not included in the optimization loop yet (only `TE 0 deg`), and the geometry is still single-material + air (`eps_solid = 3.5`, `sigma_solid = 14.0`).
+3. Optional no-overhang / height-field constraint (`d(rho)/dx >= 0` toward the PEC backplate) would make the periodic wedges directly CNC-millable or moldable without internal undercuts.

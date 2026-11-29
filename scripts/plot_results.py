@@ -6,7 +6,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import matplotlib.patches as patches
 import seaborn as sns
+
+CARRIER_F0 = 6.5  # dimensionless carrier frequency f0 * L / c
+LAMBDA0 = 1.0 / CARRIER_F0  # free-space wavelength lambda0 / L (~0.15385)
 
 
 def reshape_grid(df: pd.DataFrame, col: str):
@@ -17,51 +21,76 @@ def reshape_grid(df: pd.DataFrame, col: str):
     return xs, ys, z
 
 
+def draw_study1_overlays(ax, scale: float, show_pec_fill: bool = True) -> None:
+    """Draw source sheet, rx monitor, periodic tile seams, and metal PEC backplate."""
+    if show_pec_fill:
+        ax.add_patch(
+            patches.Rectangle(
+                (0.60 * scale, 0.0), 0.40 * scale, 1.0 * scale,
+                facecolor="#9ca3af", alpha=0.28, edgecolor="none", hatch="///"
+            )
+        )
+    ax.axvline(0.60 * scale, color="#e5e7eb" if not show_pec_fill else "#374151",
+               linewidth=1.3, linestyle="-", label="PEC backplate")
+    ax.axvline(0.20 * scale, color="#38bdf8", linewidth=1.0, linestyle="--", alpha=0.85)
+    ax.add_patch(
+        patches.Rectangle(
+            (0.24 * scale, 0.14 * scale), 0.04 * scale, 0.72 * scale,
+            facecolor="none", edgecolor="#facc15", linewidth=0.9, linestyle=":"
+        )
+    )
+    for seam in (1.0 / 3.0, 2.0 / 3.0):
+        ax.axhline(seam * scale, color="#94a3b8", linewidth=0.7, linestyle=":", alpha=0.75)
+
+
 def plot_study1_convergence(data_dir: Path, out_dir: Path) -> None:
     fp = data_dir / "study1" / "study1_convergence.csv"
     if not fp.exists():
         return
     df = pd.read_csv(fp)
 
-    fig, axes = plt.subplots(2, 2, figsize=(11, 8), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(11.5, 8.2), constrained_layout=True)
 
     ax = axes[0, 0]
     ax.plot(df["epoch"], df["total_loss"], label="total")
-    ax.plot(df["epoch"], df["L_eroded"], linestyle="--", alpha=0.75, label="eroded")
-    ax.plot(df["epoch"], df["L_nominal"], linestyle="-.", alpha=0.85, label="nominal")
-    ax.plot(df["epoch"], df["L_dilated"], linestyle=":", alpha=0.75, label="dilated")
+    ax.plot(df["epoch"], df["L_eroded"], linestyle="--", alpha=0.8, label="eroded (TM 0 deg)")
+    ax.plot(df["epoch"], df["L_nominal"], linestyle="-.", alpha=0.85, label="nominal (TM 0 deg)")
+    ax.plot(df["epoch"], df["L_dilated"], linestyle=":", alpha=0.8, label="dilated (TM 0 deg)")
     ax.set_xlabel("epoch")
-    ax.set_ylabel("loss")
-    ax.set_title("Study 1: objective & robust triplet")
-    ax.legend(frameon=False)
+    ax.set_ylabel("loss (dimensionless)")
+    ax.set_title("Study 1: objective & fabrication triplet")
+    ax.legend(frameon=False, fontsize=9)
 
     ax = axes[0, 1]
-    ax.plot(df["epoch"], df["absorption"], label="absorption A")
-    ax.plot(df["epoch"], df["transmittance"], label="transmittance T")
-    ax.plot(df["epoch"], df["reflectance"], label="reflectance R")
+    ax.plot(df["epoch"], df["A_tm0"], label="TM 0 deg")
+    ax.plot(df["epoch"], df["A_tm30"], linestyle="--", label="TM 30 deg")
+    ax.plot(df["epoch"], df["A_tm45"], linestyle="-.", label="TM 45 deg")
+    ax.plot(df["epoch"], df["A_te0"], linestyle=":", linewidth=2.0, label="TE 0 deg")
     ax.set_xlabel("epoch")
-    ax.set_ylabel("energy fraction")
-    ax.set_title("Study 1: broadband energy balance")
-    ax.legend(frameon=False)
+    ax.set_ylabel("absorption A = 1 - R (PEC-backed)")
+    ax.set_ylim(0.0, 1.03)
+    ax.set_title("Study 1: multi-angle & dual-pol absorption")
+    ax.legend(frameon=False, fontsize=9)
 
     ax = axes[1, 0]
     l1, = ax.plot(df["epoch"], df["fractal_dim"], label="box dimension D_B")
     ax2 = ax.twinx()
     l2, = ax2.plot(df["epoch"], df["hurst"], color="tab:orange", linestyle="--", label="Hurst H")
     ax.set_xlabel("epoch")
-    ax.set_ylabel("D_B")
-    ax2.set_ylabel("H")
-    ax.set_title("Study 1: multiscale fractal metrics")
-    ax.legend([l1, l2], ["box dimension D_B", "Hurst H"], frameon=False)
+    ax.set_ylabel("D_B (dimensionless)")
+    ax2.set_ylabel("Hurst H")
+    ax.set_title("Study 1: periodic unit-cell multiscale metrics")
+    ax.legend([l1, l2], ["box dimension D_B", "Hurst H"], frameon=False, fontsize=9)
 
     ax = axes[1, 1]
-    ax.plot(df["epoch"], df["peak_temp"], label="peak dT")
+    ax.plot(df["epoch"], df["vol_frac"], label="window fill fraction")
+    ax.axhline(0.50, color="tab:blue", linestyle=":", alpha=0.55, label="fill cap (0.50)")
     ax.plot(df["epoch"], df["grayness"], linestyle="--", label="grayness")
-    ax.plot(df["epoch"], df["vol_frac"], linestyle=":", label="volume fraction")
+    ax.plot(df["epoch"], df["peak_temp"], linestyle="-.", label="peak dT (cap 0.12)")
     ax.set_xlabel("epoch")
-    ax.set_ylabel("value")
-    ax.set_title("Study 1: thermal & manufacturability")
-    ax.legend(frameon=False)
+    ax.set_ylabel("dimensionless value")
+    ax.set_title("Study 1: fill budget, binarization & thermal cap")
+    ax.legend(frameon=False, fontsize=9)
 
     fig.savefig(out_dir / "01_study1_convergence.png", dpi=180)
     plt.close(fig)
@@ -75,39 +104,128 @@ def plot_study1_fields(data_dir: Path, out_dir: Path) -> None:
     xs, ys, rho_n = reshape_grid(df, "rho_nominal")
     _, _, rho_e = reshape_grid(df, "rho_eroded")
     _, _, rho_d = reshape_grid(df, "rho_dilated")
-    _, _, ez_rms = reshape_grid(df, "ez_rms")
+    _, _, ez0 = reshape_grid(df, "ez_rms_tm0")
+    _, _, ez45 = reshape_grid(df, "ez_rms_tm45")
     _, _, temp = reshape_grid(df, "temperature")
-    extent = [xs[0], xs[-1], ys[0], ys[-1]]
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2), constrained_layout=True)
+    scale = CARRIER_F0  # x / lambda0 = x * (L / lambda0) = x * 6.5
+    xs_w = xs * scale
+    ys_w = ys * scale
+    extent = [xs_w[0], xs_w[-1], ys_w[0], ys_w[-1]]
+
+    fig, axes = plt.subplots(1, 4, figsize=(16.5, 4.3), constrained_layout=True)
 
     im0 = axes[0].imshow(rho_n, origin="lower", extent=extent, cmap="Greys", vmin=0, vmax=1)
     if rho_e.min() < 0.5 < rho_e.max():
-        axes[0].contour(xs, ys, rho_e, levels=[0.5], colors="tab:blue", linewidths=0.9)
+        axes[0].contour(xs_w, ys_w, rho_e, levels=[0.5], colors="tab:blue", linewidths=0.8)
     if rho_d.min() < 0.5 < rho_d.max():
-        axes[0].contour(xs, ys, rho_d, levels=[0.5], colors="tab:red", linewidths=0.9, linestyles="--")
-    axes[0].set_title("Density + eroded/dilated contours")
-    axes[0].set_xlabel("x")
-    axes[0].set_ylabel("y")
-    fig.colorbar(im0, ax=axes[0], fraction=0.046)
+        axes[0].contour(xs_w, ys_w, rho_d, levels=[0.5], colors="tab:red", linewidths=0.8, linestyles="--")
+    draw_study1_overlays(axes[0], scale, show_pec_fill=True)
+    axes[0].set_title("3-tile coating + PEC backplate")
+    axes[0].set_xlabel(r"$x / \lambda_0$")
+    axes[0].set_ylabel(r"$y / \lambda_0$")
+    fig.colorbar(im0, ax=axes[0], fraction=0.046, label="density")
 
-    im1 = axes[1].imshow(ez_rms, origin="lower", extent=extent, cmap="magma")
+    im1 = axes[1].imshow(ez0, origin="lower", extent=extent, cmap="magma")
     if rho_n.min() < 0.5 < rho_n.max():
-        axes[1].contour(xs, ys, rho_n, levels=[0.5], colors="white", linewidths=0.7, alpha=0.8)
-    axes[1].set_title("RMS |Ez|")
-    axes[1].set_xlabel("x")
-    axes[1].set_ylabel("y")
-    fig.colorbar(im1, ax=axes[1], fraction=0.046)
+        axes[1].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.65, alpha=0.85)
+    draw_study1_overlays(axes[1], scale, show_pec_fill=False)
+    axes[1].set_title("RMS |Ez| (TM 0 deg)")
+    axes[1].set_xlabel(r"$x / \lambda_0$")
+    axes[1].set_ylabel(r"$y / \lambda_0$")
+    fig.colorbar(im1, ax=axes[1], fraction=0.046, label="|Ez| rms (norm.)")
 
-    im2 = axes[2].imshow(temp, origin="lower", extent=extent, cmap="inferno")
+    im2 = axes[2].imshow(ez45, origin="lower", extent=extent, cmap="magma")
     if rho_n.min() < 0.5 < rho_n.max():
-        axes[2].contour(xs, ys, rho_n, levels=[0.5], colors="cyan", linewidths=0.7, alpha=0.8)
-    axes[2].set_title("Temperature rise dT")
-    axes[2].set_xlabel("x")
-    axes[2].set_ylabel("y")
-    fig.colorbar(im2, ax=axes[2], fraction=0.046)
+        axes[2].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.65, alpha=0.85)
+    draw_study1_overlays(axes[2], scale, show_pec_fill=False)
+    axes[2].set_title("RMS |Ez| (TM 45 deg)")
+    axes[2].set_xlabel(r"$x / \lambda_0$")
+    axes[2].set_ylabel(r"$y / \lambda_0$")
+    fig.colorbar(im2, ax=axes[2], fraction=0.046, label="|Ez| rms (norm.)")
 
+    im3 = axes[3].imshow(temp, origin="lower", extent=extent, cmap="inferno")
+    if rho_n.min() < 0.5 < rho_n.max():
+        axes[3].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="cyan", linewidths=0.65, alpha=0.85)
+    draw_study1_overlays(axes[3], scale, show_pec_fill=False)
+    axes[3].set_title("Temperature rise dT (TM 0 deg)")
+    axes[3].set_xlabel(r"$x / \lambda_0$")
+    axes[3].set_ylabel(r"$y / \lambda_0$")
+    fig.colorbar(im3, ax=axes[3], fraction=0.046, label="dT (norm.)")
+
+    fig.suptitle(
+        r"Study 1 spatial fields in wavelengths ($\lambda_0 = 0.154 L$; cyan dashed = source, yellow dotted = rx monitor, gray = PEC metal)",
+        fontsize=10.5,
+    )
     fig.savefig(out_dir / "02_study1_fields_contours.png", dpi=180)
+    plt.close(fig)
+
+
+def plot_study1_s11_spectrum(data_dir: Path, out_dir: Path) -> None:
+    fp = data_dir / "study1" / "study1_s11_probes.csv"
+    if not fp.exists():
+        return
+    df = pd.read_csv(fp)
+    scat_cols = [c for c in df.columns if c.startswith("scat_")]
+    pec_cols = [c for c in df.columns if c.startswith("pec_")]
+    if not scat_cols or len(scat_cols) != len(pec_cols):
+        return
+
+    labels = {
+        "tm_0": "TM 0 deg",
+        "tm_30": "TM 30 deg",
+        "tm_45": "TM 45 deg",
+        "te_0": "TE 0 deg",
+    }
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.4), constrained_layout=True)
+
+    summary_names = []
+    summary_abs = []
+    for cname in ["tm_0", "tm_30", "tm_45", "te_0"]:
+        sub = df[df["case"] == cname].sort_values("step")
+        if sub.empty:
+            continue
+        t = sub["t"].to_numpy()
+        dt = float(np.median(np.diff(t)))
+        n = len(t)
+        n_fft = max(1024, 4 * n)
+        freqs = np.fft.rfftfreq(n_fft, d=dt)
+
+        scat = sub[scat_cols].to_numpy()
+        pec = sub[pec_cols].to_numpy()
+
+        p_scat = np.sum(np.abs(np.fft.rfft(scat, n=n_fft, axis=0)) ** 2, axis=1)
+        p_pec = np.sum(np.abs(np.fft.rfft(pec, n=n_fft, axis=0)) ** 2, axis=1)
+
+        # Restrict to active pulse passband where PEC reference power > 2% of spectral peak
+        peak_ref = float(np.max(p_pec))
+        band = (freqs >= 3.0) & (freqs <= 10.5) & (p_pec >= 0.02 * peak_ref)
+        if np.any(band):
+            ratio = np.clip(p_scat[band] / np.maximum(p_pec[band], 1e-30), 1e-6, 10.0)
+            s11_db = 10.0 * np.log10(ratio)
+            axes[0].plot(freqs[band] / CARRIER_F0, s11_db, linewidth=1.8, label=labels.get(cname, cname))
+
+        r_broad = float(np.sum(scat ** 2) / max(1e-30, float(np.sum(pec ** 2))))
+        summary_names.append(labels.get(cname, cname))
+        summary_abs.append(max(0.0, 1.0 - r_broad) * 100.0)
+
+    axes[0].axhline(-10.0, color="#64748b", linestyle="--", linewidth=1.0, label="-10 dB (90% abs)")
+    axes[0].axhline(-20.0, color="#94a3b8", linestyle=":", linewidth=1.0, label="-20 dB (99% abs)")
+    axes[0].set_xlabel(r"normalized frequency $f / f_0$  ($f_0 = 6.5\,c/L$)")
+    axes[0].set_ylabel(r"reflection loss $S_{11}$ (dB vs bare PEC)")
+    axes[0].set_ylim(-32.0, 2.0)
+    axes[0].set_title("Study 1: spectral reflection loss S11")
+    axes[0].legend(frameon=False, fontsize=8.5)
+
+    bars = axes[1].bar(summary_names, summary_abs, color=["#2563eb", "#0891b2", "#0d9488", "#d97706"])
+    for b, val in zip(bars, summary_abs):
+        axes[1].text(b.get_x() + b.get_width() * 0.5, val + 1.5, f"{val:.1f}%", ha="center", va="bottom", fontsize=9)
+    axes[1].set_ylim(0.0, 105.0)
+    axes[1].set_ylabel("broadband absorption (%)")
+    axes[1].set_title("Study 1: broadband absorption by angle & polarization")
+
+    fig.savefig(out_dir / "03_study1_s11_spectrum.png", dpi=180)
     plt.close(fig)
 
 
@@ -120,27 +238,30 @@ def plot_study2(data_dir: Path, out_dir: Path) -> None:
 
     if conv_fp.exists():
         df = pd.read_csv(conv_fp)
-        fig, axes = plt.subplots(1, 3, figsize=(13, 3.8), constrained_layout=True)
+        fig, axes = plt.subplots(1, 3, figsize=(13.2, 3.9), constrained_layout=True)
 
         axes[0].plot(df["epoch"], df["total_loss"], label="total")
         axes[0].plot(df["epoch"], df["phys_loss"], linestyle="--", label="physics")
         axes[0].set_title("Study 2: loss")
         axes[0].set_xlabel("epoch")
+        axes[0].set_ylabel("loss (dimensionless)")
         axes[0].legend(frameon=False)
 
         axes[1].plot(df["epoch"], df["focus_ratio"], label="target / (target + shadow)")
         axes[1].set_title("Study 2: steering selectivity")
         axes[1].set_xlabel("epoch")
-        axes[1].set_ylim(0.0, 1.02)
+        axes[1].set_ylabel("selectivity ratio")
+        axes[1].set_ylim(0.0, 1.03)
         axes[1].legend(frameon=False)
 
-        axes[2].plot(df["epoch"], df["fractal_dim"], label="D_B")
-        axes[2].plot(df["epoch"], df["peak_temp"], linestyle="--", label="peak dT")
+        axes[2].plot(df["epoch"], df["fractal_dim"], label="box dimension D_B")
+        axes[2].plot(df["epoch"], df["peak_temp"], linestyle="--", label="peak dT (cap 0.12)")
         axes[2].set_title("Study 2: IFS dimension & thermal")
         axes[2].set_xlabel("epoch")
+        axes[2].set_ylabel("dimensionless value")
         axes[2].legend(frameon=False)
 
-        fig.savefig(out_dir / "03_study2_convergence.png", dpi=180)
+        fig.savefig(out_dir / "04_study2_convergence.png", dpi=180)
         plt.close(fig)
 
     if fld_fp.exists():
@@ -148,50 +269,66 @@ def plot_study2(data_dir: Path, out_dir: Path) -> None:
         xs, ys, rho = reshape_grid(df, "rho_ifs")
         _, _, ez_rms = reshape_grid(df, "ez_rms")
         _, _, temp = reshape_grid(df, "temperature")
-        extent = [xs[0], xs[-1], ys[0], ys[-1]]
+        scale = CARRIER_F0
+        xs_w = xs * scale
+        ys_w = ys * scale
+        extent = [xs_w[0], xs_w[-1], ys_w[0], ys_w[-1]]
         emitters = pd.read_csv(em_fp) if em_fp.exists() else None
 
-        fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2), constrained_layout=True)
+        fig, axes = plt.subplots(1, 3, figsize=(13.8, 4.3), constrained_layout=True)
+
+        def draw_zones(ax):
+            ax.add_patch(
+                patches.Rectangle((0.74 * scale, 0.58 * scale), 0.10 * scale, 0.20 * scale,
+                                  facecolor="none", edgecolor="#22c55e", linewidth=1.1, linestyle="--")
+            )
+            ax.add_patch(
+                patches.Rectangle((0.74 * scale, 0.22 * scale), 0.10 * scale, 0.20 * scale,
+                                  facecolor="none", edgecolor="#ef4444", linewidth=1.1, linestyle="--")
+            )
 
         im0 = axes[0].imshow(rho, origin="lower", extent=extent, cmap="Greys", vmin=0, vmax=1)
         if emitters is not None:
             sc = axes[0].scatter(
-                emitters["x"], emitters["y"], c=emitters["amplitude"],
+                emitters["x"] * scale, emitters["y"] * scale, c=emitters["amplitude"],
                 s=65, cmap="coolwarm", edgecolor="black", linewidth=0.8
             )
-            fig.colorbar(sc, ax=axes[0], fraction=0.046, label="emitter amp")
-        axes[0].set_title("IFS density & emitters")
-        axes[0].set_xlabel("x")
-        axes[0].set_ylabel("y")
+            fig.colorbar(sc, ax=axes[0], fraction=0.046, label="emitter amp (norm.)")
+        draw_zones(axes[0])
+        axes[0].set_title("IFS density & active emitters")
+        axes[0].set_xlabel(r"$x / \lambda_0$")
+        axes[0].set_ylabel(r"$y / \lambda_0$")
 
         im1 = axes[1].imshow(ez_rms, origin="lower", extent=extent, cmap="magma")
         if rho.min() < 0.5 < rho.max():
-            axes[1].contour(xs, ys, rho, levels=[0.5], colors="white", linewidths=0.7, alpha=0.8)
-        axes[1].set_title("RMS |Ez| (upper target / lower shadow)")
-        axes[1].set_xlabel("x")
-        axes[1].set_ylabel("y")
-        fig.colorbar(im1, ax=axes[1], fraction=0.046)
+            axes[1].contour(xs_w, ys_w, rho, levels=[0.5], colors="white", linewidths=0.7, alpha=0.8)
+        draw_zones(axes[1])
+        axes[1].set_title("RMS |Ez| (green = target, red = shadow)")
+        axes[1].set_xlabel(r"$x / \lambda_0$")
+        axes[1].set_ylabel(r"$y / \lambda_0$")
+        fig.colorbar(im1, ax=axes[1], fraction=0.046, label="|Ez| rms (norm.)")
 
         im2 = axes[2].imshow(temp, origin="lower", extent=extent, cmap="inferno")
         if rho.min() < 0.5 < rho.max():
-            axes[2].contour(xs, ys, rho, levels=[0.5], colors="cyan", linewidths=0.7, alpha=0.8)
+            axes[2].contour(xs_w, ys_w, rho, levels=[0.5], colors="cyan", linewidths=0.7, alpha=0.8)
+        draw_zones(axes[2])
         axes[2].set_title("Temperature rise dT")
-        axes[2].set_xlabel("x")
-        axes[2].set_ylabel("y")
-        fig.colorbar(im2, ax=axes[2], fraction=0.046)
+        axes[2].set_xlabel(r"$x / \lambda_0$")
+        axes[2].set_ylabel(r"$y / \lambda_0$")
+        fig.colorbar(im2, ax=axes[2], fraction=0.046, label="dT (norm.)")
 
-        fig.savefig(out_dir / "04_study2_fields_emitters.png", dpi=180)
+        fig.savefig(out_dir / "05_study2_fields_emitters.png", dpi=180)
         plt.close(fig)
 
     if attr_fp.exists():
         adf = pd.read_csv(attr_fp)
         piv = adf.pivot_table(index="loco_name", columns="target_name", values="l2_norm", fill_value=0.0)
-        fig, ax = plt.subplots(figsize=(7.5, 4.5), constrained_layout=True)
-        sns.heatmap(piv, annot=True, fmt=".2e", cmap="viridis", ax=ax)
+        fig, ax = plt.subplots(figsize=(7.6, 4.6), constrained_layout=True)
+        sns.heatmap(piv, annot=True, fmt=".2e", cmap="viridis", ax=ax, cbar_kws={"label": "gradient L2 norm"})
         ax.set_title("Study 2: per-operator sensitivity L2 norms")
         ax.set_xlabel("state field")
         ax.set_ylabel("operator")
-        fig.savefig(out_dir / "05_study2_attribution.png", dpi=180)
+        fig.savefig(out_dir / "06_study2_attribution.png", dpi=180)
         plt.close(fig)
 
 
@@ -206,6 +343,7 @@ def main() -> None:
 
     plot_study1_convergence(args.data, args.out)
     plot_study1_fields(args.data, args.out)
+    plot_study1_s11_spectrum(args.data, args.out)
     plot_study2(args.data, args.out)
 
 

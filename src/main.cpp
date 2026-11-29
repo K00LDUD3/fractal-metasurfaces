@@ -13,9 +13,11 @@ void print_usage(const char *argv0) {
         << "  --study <all|1|2>      Study selector (default: all)\n"
         << "  --backend <cuda|llvm>  Execution backend (default: cuda)\n"
         << "  --nx <int>             Grid cells along x and y (default: 96)\n"
+        << "  --tiles <int>          Periodic y-tile repeats for Study 1 (default: 3)\n"
+        << "  --vol-max <double>     Window solid fill ceiling for Study 1 (default: 0.50)\n"
         << "  --epochs <int>         Optimization epochs per study (default: 60)\n"
-        << "  --steps <int>          Coupled EM-thermal steps per rollout (default: 360)\n"
-        << "  --seg <int>            Checkpointed segment length (default: 12)\n"
+        << "  --steps <int>          Coupled EM-thermal steps per rollout (default: 420)\n"
+        << "  --seg <int>            Checkpointed segment length (default: 14)\n"
         << "  --out <path>           Output directory (default: outputs)\n"
         << "  --vram-mb <double>     VRAM budget cap in MiB (default: 3072)\n"
         << "  --ram-mb <double>      Host RAM budget cap in MiB (default: 6144)\n"
@@ -28,9 +30,9 @@ void dispatch_studies(const std::string &study, const metasurface::RunConfig &cf
     if (study == "all" || study == "1") {
         auto s1 = metasurface::run_study1_pyramid_absorber<B>(cfg);
         std::cout << "[study1] done: loss " << s1.init_loss << " -> " << s1.final_loss
-                  << ", A=" << s1.final_absorption
-                  << ", T=" << s1.final_transmittance
-                  << ", R=" << s1.final_reflectance
+                  << ", A(TM0/30/45,TE0)=" << s1.abs_tm0 << "/" << s1.abs_tm30
+                  << "/" << s1.abs_tm45 << "/" << s1.abs_te0
+                  << ", vol=" << s1.final_vol_frac
                   << ", Tpk=" << s1.final_peak_temp
                   << ", H=" << s1.final_hurst
                   << ", D_B=" << s1.final_fractal_dim
@@ -77,6 +79,10 @@ int main(int argc, char **argv) {
             size_t n = static_cast<size_t>(std::stoull(require_value(i, arg)));
             cfg.nx   = n;
             cfg.ny   = n;
+        } else if (arg == "--tiles") {
+            cfg.tile_repeats = static_cast<size_t>(std::stoull(require_value(i, arg)));
+        } else if (arg == "--vol-max") {
+            cfg.vol_max_window = std::stod(require_value(i, arg));
         } else if (arg == "--epochs") {
             cfg.epochs = static_cast<size_t>(std::stoull(require_value(i, arg)));
         } else if (arg == "--steps") {
@@ -116,17 +122,17 @@ int main(int argc, char **argv) {
         .ieee_fp64     = true,
         .log_level     = LogLevel::Warn,
         .memory_budget = {
-            .vram_limit_bytes           = static_cast<size_t>(vram_mb * static_cast<double>(kMiB)),
-            .ram_limit_bytes            = static_cast<size_t>(ram_mb * static_cast<double>(kMiB)),
-            .warn_fraction              = 0.75,
-            .auto_flush_cache           = true,
-            .enforce_hard_limits        = true,
-            .enable_warnings            = true,
-            .warning_sink               = nullptr,
-            .disk_limit_bytes           = static_cast<size_t>(disk_mb * static_cast<double>(kMiB)),
+            .vram_limit_bytes            = static_cast<size_t>(vram_mb * static_cast<double>(kMiB)),
+            .ram_limit_bytes             = static_cast<size_t>(ram_mb * static_cast<double>(kMiB)),
+            .warn_fraction               = 0.75,
+            .auto_flush_cache            = true,
+            .enforce_hard_limits         = true,
+            .enable_warnings             = true,
+            .warning_sink                = nullptr,
+            .disk_limit_bytes            = static_cast<size_t>(disk_mb * static_cast<double>(kMiB)),
             .disk_min_free_reserve_bytes = 2ULL * 1024ULL * kMiB,
-            .io_queue_ram_limit_bytes   = 256ULL * kMiB,
-            .disk_warn_fraction         = 0.75,
+            .io_queue_ram_limit_bytes    = 256ULL * kMiB,
+            .disk_warn_fraction          = 0.75,
         },
     });
 

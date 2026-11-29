@@ -12,10 +12,10 @@
 
 ## Studies
 
-1. Multi-scale pyramid absorber (`--study 1`)
-   - 2D TM-Maxwell wave propagation with graded PML boundaries coupled to thermal conduction, Joule heating, and surface cooling
-   - dyadic pyramid parameterization with learnable Hurst exponent, Helmholtz length-scale filter, and eroded/nominal/dilated robust projection
-   - tracks transmitted/reflected energy, temperature rise, volume fraction, binarization, and box-counting dimension
+1. Tileable multi-scale coating on a PEC backplate (`--study 1`)
+   - 2D TM and TE Maxwell propagation with oblique incidence (0, 30, 45 deg), graded PML boundaries, and a metal (PEC + thermal sink) backing plate coupled to thermal conduction, Joule heating, and surface cooling
+   - periodic unit-cell dyadic pyramid with learnable Hurst exponent, periodic Helmholtz filter, eroded/nominal/dilated robust projection, and window-local fill budget
+   - tracks multi-angle/dual-pol absorption, FFT reflection loss S11 (dB vs bare PEC), temperature rise, fill fraction, binarization, and box-counting dimension
 
 2. Self-similar IFS with active emitters (`--study 2`)
    - affine IFS geometry co-optimized with a 2D phased emitter array and temporal pulse waveforms
