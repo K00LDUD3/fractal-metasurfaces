@@ -15,6 +15,8 @@ void print_usage(const char *argv0) {
         << "  --nx <int>             Grid cells along x and y (default: 96)\n"
         << "  --tiles <int>          Periodic y-tile repeats for Studies 1 & 3 (default: 3)\n"
         << "  --layers <int>         Material-locked depth layers for Study 3 (default: 4)\n"
+        << "  --no-flush-skin        Disable flush aerodynamic outer fairing skin in Study 3\n"
+        << "  --mass-limit <double>  Areal-mass ceiling for Study 3 (default: 1.25)\n"
         << "  --vol-max <double>     Window solid fill ceiling for Studies 1 & 3 (default: 0.50)\n"
         << "  --epochs <int>         Optimization epochs per study (default: 60)\n"
         << "  --steps <int>          Coupled EM-thermal steps per rollout (default: 420)\n"
@@ -104,6 +106,10 @@ int main(int argc, char **argv) {
             cfg.tile_repeats = static_cast<size_t>(std::stoull(require_value(i, arg)));
         } else if (arg == "--layers") {
             cfg.num_layers = static_cast<size_t>(std::stoull(require_value(i, arg)));
+        } else if (arg == "--no-flush-skin") {
+            cfg.flush_outer_skin = false;
+        } else if (arg == "--mass-limit") {
+            cfg.mass_limit = std::stod(require_value(i, arg));
         } else if (arg == "--vol-max") {
             cfg.vol_max_window = std::stod(require_value(i, arg));
         } else if (arg == "--epochs") {

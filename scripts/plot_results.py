@@ -340,6 +340,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
     fld_fp = s3 / "study3_fields.csv"
     s11_fp = s3 / "study3_s11_probes.csv"
     tol_fp = s3 / "study3_tolerance_audit.csv"
+    hist_fp = s3 / "study3_layer_history.csv"
 
     if conv_fp.exists():
         df = pd.read_csv(conv_fp)
@@ -370,14 +371,14 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.plot(df["epoch"], df["grayness"], label="geometry grayness")
         ax.plot(df["epoch"], df["discreteness"], linestyle="--", label="material simplex impurity")
         ax.plot(df["epoch"], df["vol_frac"], linestyle="-.", label="window fill fraction")
-        ax.axhline(0.50, color="tab:green", linestyle=":", alpha=0.5, label="fill cap (0.50)")
         ax.set_xlabel("epoch")
         ax.set_ylabel("dimensionless value")
         ax.set_title("Study 3: binarization, material convergence & fill")
         ax.legend(frameon=False, fontsize=8.5)
 
         ax = axes[1, 1]
-        ax.plot(df["epoch"], df["areal_mass"], label="areal mass index")
+        ax.plot(df["epoch"], df["areal_mass"], label="areal mass (cap 1.25)")
+        ax.axhline(1.25, color="tab:blue", linestyle=":", alpha=0.5)
         ax.plot(df["epoch"], df["areal_cost"], linestyle="--", label="areal cost index")
         ax2 = ax.twinx()
         l3, = ax2.plot(df["epoch"], df["peak_temp"], color="tab:red", linestyle="-.", label="peak dT (cap 0.12)")
@@ -426,7 +427,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         axes[0].set_xlabel(r"$x / \lambda_0$")
         axes[0].set_ylabel(r"$y / \lambda_0$")
         cbar0 = fig.colorbar(im0, ax=axes[0], fraction=0.046, ticks=[-1, 0, 1, 2, 3, 4])
-        cbar0.ax.set_yticklabels(["Air", "PTFE", "C-Epoxy", "SiC", "Graphite", "PEC"], fontsize=8)
+        cbar0.ax.set_yticklabels(["Air", "PTFE", "C-Epoxy", "SiC", "Ferrite", "PEC"], fontsize=8)
 
         im1 = axes[1].imshow(ez0, origin="lower", extent=extent, cmap="magma")
         if rho_n.min() < 0.5 < rho_n.max():
@@ -508,6 +509,33 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             axes[1].legend(frameon=False, fontsize=8.5, ncol=3, loc="upper center")
 
         fig.savefig(out_dir / "03_study3_s11_tolerance.png", dpi=180)
+        plt.close(fig)
+
+    if hist_fp.exists():
+        hdf = pd.read_csv(hist_fp)
+        layers = sorted(hdf["layer"].unique())
+        fig, axes = plt.subplots(1, len(layers), figsize=(3.4 * len(layers), 3.6), constrained_layout=True, sharey=True)
+        if len(layers) == 1:
+            axes = [axes]
+        cols = [
+            ("p_ptfe", "PTFE_Foam", "#3b82f6"),
+            ("p_carbon", "Carbon_Epoxy", "#475569"),
+            ("p_sic", "SiC_Ceramic", "#ea580c"),
+            ("p_ferrite", "Ferrite_Rubber", "#6b21a8"),
+        ]
+        for ax, l in zip(axes, layers):
+            sub = hdf[hdf["layer"] == l].sort_values("epoch")
+            for col, lab, color in cols:
+                if col in sub.columns:
+                    ax.plot(sub["epoch"], sub[col], label=lab, color=color, linewidth=1.7)
+            role = "front skin" if l == 0 else ("PEC-backed" if l == layers[-1] else "interior")
+            ax.set_title(f"Layer {int(l)} ({role})")
+            ax.set_xlabel("epoch")
+            ax.set_ylim(-0.02, 1.05)
+        axes[0].set_ylabel("material probability")
+        axes[-1].legend(frameon=False, fontsize=8, loc="center right")
+        fig.suptitle("Study 3: per-layer material selection trajectory (staged annealing)", fontsize=10.5)
+        fig.savefig(out_dir / "04_study3_layer_evolution.png", dpi=180)
         plt.close(fig)
 
 

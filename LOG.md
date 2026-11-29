@@ -166,3 +166,56 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 1. `eroded` absorption dropped more strongly at `TM 45 deg` (`92.3% -> 73.6%`) than at `TM 0 deg` (`94.4% -> 87.7%`) because `eroded`/`dilated` were only included in the optimization loss at `TM 0 deg` and the thin `Carbon_Epoxy` front cone tips (`5.7%` fill in Layer 0) pinched off under over-etching. Adding `eroded` at `TM 45 deg` into the optimization loss will tighten oblique fabrication robustness.
 2. Layers 1–3 all converged to `Graphite_Ferrite` because `w_mass = 0.025` and `w_cost = 0.020` allowed the optimizer to keep mass down via 40.5% fill while exploiting high `sigma` and high `kappa`. Enforcing a hard areal-mass ceiling (e.g. `areal_mass <= 1.0`) or stronger cost weighting will explore lighter 3- or 4-material cascades (`PTFE -> Carbon_Epoxy -> SiC`).
 3. Worst-case `peak_temp` reached `0.224` on `TM 30 deg` (`0.158` on `TM 0 deg`, `0.129` on `TE 0 deg`) due to shallower Joule absorption depth in high-`sigma` `Graphite_Ferrite`; raising `w_thermal` will enforce `Tpk <= 0.12` across oblique angles as well.
+
+
+---
+
+## 2026-11-29 — Entry 5: v4 flush-skin aerodynamic multi-material stack & staged annealing
+
+### Motivation (diagnosing v3)
+- In Entry 4 (`v3`), Study 3 converged to `[Carbon_Epoxy (5.7% tip) | Graphite_Ferrite x 3]` for four structural reasons:
+  1. Material logits (`lr_scale = 2.2`) locked to one-hot by `ep 20` while geometry was still `~42%` gray, before the optimizer saw crisp shapes.
+  2. Open-air cones handled front impedance matching geometrically, so `PTFE_Foam` was never needed.
+  3. `Graphite_Ferrite` held both the highest `sigma` (`36`) and highest `kappa` (`4e-3`), giving `SiC_Ceramic` no thermal niche.
+  4. `eroded` was only trained at `TM 0 deg`, letting thin cone tips drop to `73.6%` at `TM 45 deg`.
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- Added aerodynamic flush outer fairing skin (`--no-flush-skin` to disable; enabled by default in Study 3): forces the first 3 cells (`0.031 L ~ 0.20 lambda_0`, `eroded = 2` cells, `dilated = 4` cells) solid while leaving Layer 0's catalog material completely free to optimize.
+- Replaced simultaneous annealing with staged continuation (`70` epochs):
+  - Geometry sharpness `beta` ramps `1.5 -> 20.0` over `ep 0..42` (`w_bin: 0.03 -> 0.12`), then holds crisp.
+  - Material temperature `tau` stays warm at `2.0` through `ep 21` (with `lr_scale = 0.8` and `w_disc = 0`), then cools `2.0 -> 0.12` over `ep 21..56` (`w_disc: 0 -> 0.18`), followed by 14 polishing epochs (`ep 56..69`).
+- Rebalanced the 4-material catalog to reflect realistic RF/thermal/mass tradeoffs:
+  - `PTFE_Foam`: `eps_r=2.0, sigma=0.4, kappa=8e-4, mass=0.9, cost=1.0`
+  - `Carbon_Epoxy`: `eps_r=3.6, sigma=7.5, kappa=1.8e-3, mass=1.5, cost=1.3`
+  - `SiC_Ceramic`: `eps_r=6.0, sigma=16.0, kappa=4.0e-3, mass=2.6, cost=2.8` (highest thermal conductivity)
+  - `Ferrite_Rubber`: `eps_r=9.0, sigma=34.0, kappa=1.2e-3, mass=4.4, cost=4.2` (heavy, costly, thermally insulating)
+- Added hard quadratic areal-mass cap (`--mass-limit 1.25`, `w_mass_cap = 1.80`, `w_mass_lin = 0.030`, `w_cost = 0.025`), raised `w_thermal = 22.0`, raised flush-skin volume cap to `0.58`, and added `eroded` at `TM 45 deg` as a 7th checkpointed adjoint branch (`0.65` nominal multi-angle/pol + `0.35` 4-way tolerance robust max).
+- Added per-epoch layer probability history (`study3_layer_history.csv`) and `04_study3_layer_evolution.png` in `scripts/plot_results.py`, saving figures to versioned `graphs/v4_aero_multimaterial/` (all `v1`/`v2`/`v3` directories untouched).
+
+### Local run results (`--study 3 --epochs 70`, CUDA/f64, `96x96`, 3 tiles, 4 layers, 420 steps)
+- Build: zero errors, zero warnings. Runtime: ~2 min 40 s.
+- Resource telemetry:
+  - `VRAM: exigence=2.2 MiB, jit_peak=41.8 MiB, free=3883.6/5795.3 MiB`
+  - `RAM: rss=237.8 MiB, exigence=129.4 MiB, host_ckpt=0.0 MiB`
+  - `IO: queue=0.0 MiB, written=16.44 MiB`
+- Emergent 3-material layer-locked stack (discovered from unbiased 25/25/25/25 init, `disc = 0.0002`, zero snapping penalty):
+  - Layer 0 (`0.36-0.42`, flush aerodynamic skin): `PTFE_Foam` (`p = 1.0000`, fill `99.6%`) — smooth low-index radome fairing.
+  - Layer 1 (`0.42-0.48`): `Carbon_Epoxy` (`p = 0.9998`, fill `58.8%`) — intermediate resistive matcher.
+  - Layer 2 (`0.48-0.54`): `SiC_Ceramic` (`p = 1.0000`, fill `43.4%`) — deep absorber and high-`kappa` heat-spreading core.
+  - Layer 3 (`0.54-0.60`, PEC-bonded): `Carbon_Epoxy` (`p = 0.9998`, fill `40.0%`) — lightweight rear absorber/spacer.
+  - `Ferrite_Rubber` was rejected across all 4 layers due to mass, cost, and low thermal conductivity.
+- Convergence and manufacturing metrics:
+  - Loss dropped monotonically from `1.6722 -> 0.4350` with zero binarization rebound (`grayness`: `0.8578 -> 0.1196` by `ep 30`, final `0.0342` — 3.1x crisper than `v3`'s `0.1072`).
+  - Staged material commitment worked as intended (`disc = 0.7322` at `ep 20` -> `0.6619` at `ep 30` -> `0.4092` at `ep 40` -> `0.0287` at `ep 50` -> `0.0002` at `ep 69`).
+  - `areal_mass = 0.8348` (`-49%` vs `v3`'s `1.6510`, well below `1.25` cap); `areal_cost = 0.8280` (`-53%` vs `v3`'s `1.7651`); `vol_frac = 0.5875`; `peak_temp = 0.1949` (down from `0.224` in `v3`); `open_edges = 0`.
+  - Geometry: smooth continuous `PTFE_Foam` outer skin enclosing slanted internal chevron/sawtooth ribs (`Carbon_Epoxy -> SiC_Ceramic -> Carbon_Epoxy`) bonded to the PEC backplate, with air cavities sealed beneath the fairing.
+- Strictly-snapped discrete-material tolerance audit (`study3_tolerance_audit.csv`, `study3_s11_probes.csv`):
+  - `TM 0 deg`: nominal `89.9%` (`S11 = -9.98 dB` at `f0`, min `-12.63 dB`), eroded `85.8%`, dilated `92.4%`, `mat -10%` `88.9%`, `mat +10%` `90.7%`.
+  - `TM 30 deg`: nominal `82.1%` (`S11 = -7.88 dB` at `f0`, min `-10.41 dB`), eroded `80.6%`, dilated `81.4%`, `mat -10%` `83.5%`, `mat +10%` `80.5%`.
+  - `TM 45 deg`: nominal `46.6%` (`S11 = -3.29 dB` at `f0`, min `-6.14 dB`, max `+2.76 dB` at `1.33 f0`), eroded `45.2%` (`-1.4%` drop vs `-18.7%` drop in `v3`), dilated `42.9%`, `mat -10%` `50.6%`, `mat +10%` `42.4%`.
+  - `TE 0 deg`: nominal `88.0%` (`S11 = -10.71 dB` at `f0`, min `-13.13 dB`), eroded `82.1%`, dilated `90.2%`, `mat -10%` `85.5%`, `mat +10%` `89.2%`.
+
+### Open observations / items for next iteration (v5)
+1. **Super-wavelength grating lobes at `TM 45 deg` (`S11 = +2.76 dB` at `1.33 f0`, `A_tm45 = 46.6%`)**: With `3` tiles across `L = 1`, the periodic unit-cell pitch is `P_y = L/3 = 2.17 lambda_0`. At `45 deg` incidence and `1.33 f0` (`P_y / lambda = 2.88`), the slanted internal ribs excite propagating Floquet diffraction orders (`m = -2` scatters nearly normal at `~0.7 deg` straight into the receiver probe array, exceeding the bare PEC specular reference on those probes, while `m = -4` retro-reflects near `-43 deg`). Combined with Fresnel s-pol reflection off the flat `eps_r = 2.0` outer PTFE skin, this caps `TM 45 deg` absorption. Moving to a subwavelength or near-subwavelength unit-cell pitch (e.g. `6-8` tiles, `P_y <= 0.8-1.1 lambda_0`, or `128x128` with `12` tiles so `P_y < 0.58 lambda_0`) will shut off higher propagating grating orders at oblique incidence.
+2. **Peak temperature**: `peak_temp` improved from `0.224` (`v3`) to `0.195` (`TM 30 deg` nominal; `0.179` on `TM 0 deg`, `0.133` on `TE 0 deg`), still above `t_limit = 0.12`. Adding a dedicated thermal conduction tie or allowing higher-`kappa` `SiC_Ceramic` in Layer 3 (directly bonded to the PEC heat sink) will pull `Tpk` closer to `0.12`.
+3. **Flush skin thickness**: `3` solid cells (`0.20 lambda_0`) forced Layer 0 to `99.6%` fill; making the flush fairing `2` cells (`~0.13 lambda_0` at `96x96`, or `0.10 lambda_0` at `128x128`) leaves room for sub-skin tapering inside Layer 0 and lowers oblique Fresnel reflection.
