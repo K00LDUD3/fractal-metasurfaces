@@ -8,6 +8,7 @@
 - `src/main.cpp` - command-line driver with memory and disk budget flags
 - `scripts/plot_results.py` - matplotlib/seaborn plotting script for convergence, fields, contours, and attribution logs
 - `CMakeLists.txt` - CMake build configuration
+- `LOG.md` - chronological record of builds, runs, issues, and fixes
 
 ## Studies
 

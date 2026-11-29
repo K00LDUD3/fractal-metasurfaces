@@ -27,18 +27,18 @@ struct RunConfig {
     size_t nx               = 96;
     size_t ny               = 96;
     size_t epochs           = 60;
-    size_t steps            = 160;
-    size_t segment_steps    = 10;
+    size_t steps            = 360;
+    size_t segment_steps    = 12;
     size_t evo_export_every = 15;
-    size_t record_stride    = 4;
+    size_t record_stride    = 8;
     double r_min_cells      = 2.5;
     double beta_init        = 1.5;
-    double beta_max         = 18.0;
+    double beta_max         = 12.0;
     double delta_eta        = 0.12;
-    double robust_alpha     = 8.0;
+    double robust_alpha     = 6.0;
     double lr_study1        = 0.08;
     double lr_study2        = 0.06;
-    double t_limit          = 0.25;
+    double t_limit          = 0.12;
     double vol_max_window   = 0.55;
     std::filesystem::path out_dir = "outputs";
 };
@@ -72,6 +72,7 @@ template <ex::FieldBackend B>
 struct DomainMasks {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
+    using UInt32 = typename B::UInt32;
 
     Float design_window;   ///< 1 inside metasurface slab [0.36, 0.64] x [0.18, 0.82], 0 outside
     Float src_profile;     ///< Incident plane-wave line source profile at x = 0.20
@@ -79,6 +80,7 @@ struct DomainMasks {
     Float tx_monitor;      ///< Transmitted field monitor band [0.72, 0.80] x [0.18, 0.82]
     Float target_zone;     ///< Study 2 upper focus zone [0.74, 0.84] x [0.58, 0.78]
     Float shadow_zone;     ///< Study 2 lower protected zone [0.74, 0.84] x [0.22, 0.42]
+    UInt32 rx_idx;         ///< Compact index list of rx_monitor cells for background subtraction
 
     Scalar design_area_frac = Scalar(0);
     Scalar rx_norm          = Scalar(1);
@@ -132,17 +134,27 @@ template <ex::FieldBackend B>
     dm.tx_norm          = Scalar(1) / std::max(Scalar(1), tx_sum[0]);
     dm.target_norm      = Scalar(1) / std::max(Scalar(1), tg_sum[0]);
     dm.shadow_norm      = Scalar(1) / std::max(Scalar(1), sh_sum[0]);
+
+    auto rx_host = B::to_host(dm.rx_monitor);
+    std::vector<uint32_t> rx_ids;
+    rx_ids.reserve(rx_host.size() / 16);
+    for (uint32_t i = 0; i < static_cast<uint32_t>(rx_host.size()); ++i) {
+        if (rx_host[i] > Scalar(0.5))
+            rx_ids.push_back(i);
+    }
+    dm.rx_idx = dr::load<typename B::UInt32>(rx_ids.data(), rx_ids.size());
+    dr::eval(dm.rx_idx);
     return dm;
 }
 
 struct CoupledMaterialParams {
     double eps_void    = 1.0;
-    double eps_solid   = 4.5;
+    double eps_solid   = 3.5;
     double sigma_void  = 0.0;
-    double sigma_solid = 18.0;
+    double sigma_solid = 14.0;
     double kappa_void  = 4.0e-4;
     double kappa_solid = 2.5e-3;
-    double joule_gain  = 0.08;
+    double joule_gain  = 0.85;
     double h_cool      = 0.35;
     double ramp_q_eps  = 3.0;
     double ramp_q_sig  = 4.0;
@@ -354,12 +366,11 @@ template <ex::FieldBackend B>
     const Scalar dt_s         = static_cast<Scalar>(dt_d);
     const double t_total      = dt_d * static_cast<double>(cfg.steps);
 
-    // Broadband incident pulse parameters (peak around t0, reflection gate after pulse clears rx)
-    const Scalar pulse_t0    = static_cast<Scalar>(0.14 * t_total);
-    const Scalar pulse_w     = static_cast<Scalar>(0.055 * t_total);
-    const Scalar pulse_omega = static_cast<Scalar>(2.0 * std::numbers::pi * 12.0);
-    const Scalar pulse_amp   = static_cast<Scalar>(65.0);
-    const Scalar rx_gate_t   = static_cast<Scalar>(0.36 * t_total);
+    // Broadband incident pulse parameters (physical time scales independent of t_total)
+    const Scalar pulse_t0    = static_cast<Scalar>(0.14);
+    const Scalar pulse_w     = static_cast<Scalar>(0.045);
+    const Scalar pulse_omega = static_cast<Scalar>(2.0 * std::numbers::pi * 6.5);
+    const Scalar pulse_amp   = static_cast<Scalar>(60.0);
 
     auto incident_jz = [&](Scalar t_mid) -> Float {
         Float amp = detail::incident_pulse_amplitude<B>(
@@ -367,27 +378,36 @@ template <ex::FieldBackend B>
         return amp * masks.src_profile;
     };
 
-    // 1. Reference free-space rollout (rho = 0) to normalize transmittance & reflectance
+    // 1. Reference free-space rollout (rho = 0): record rx_monitor baseline for exact
+    //    background-field subtraction (Ez_refl = Ez - Ez_ref) and energy normalization
     ex::SimulationState<B> y0 = ex::SimulationState<B>::zeros(schema);
     y0.eval();
 
     double ref_tx_energy = 0.0;
+    double ref_rx_energy = 0.0;
+    std::vector<Float> ref_rx_ez(cfg.steps);
     {
         dr::suspend_grad<Float> no_grad;
         Float zero_rho = B::zeros(n_cells);
         ex::SimulationState<B> y = y0.detach();
         for (size_t s = 0; s < cfg.steps; ++s) {
+            Float ez_rx = dr::gather<Float>(y.field(ids.ez), masks.rx_idx);
+            Float e_rx  = dr::sum(ez_rx * ez_rx) * masks.rx_norm;
+            Float e_tx  = dr::sum(masks.tx_monitor * y.field(ids.ez) * y.field(ids.ez)) * masks.tx_norm;
+            dr::eval(ez_rx, e_rx, e_tx);
+            ref_rx_ez[s]   = std::move(ez_rx);
+            ref_rx_energy += static_cast<double>(e_rx[0]) * dt_d;
+            ref_tx_energy += static_cast<double>(e_tx[0]) * dt_d;
+
             Scalar t_cur = static_cast<Scalar>(static_cast<double>(s) * dt_d);
             Float jz     = incident_jz(t_cur + Scalar(0.5) * dt_s);
             y = detail::step_coupled_tm_thermal<B>(
                 y, dt_s, t_cur, stag, pml_fx, pml_fy, pml_v, zero_rho, jz, ids, mat);
             y.eval();
-            Float e_tx = dr::sum(masks.tx_monitor * y.field(ids.ez) * y.field(ids.ez)) * masks.tx_norm;
-            dr::eval(e_tx);
-            ref_tx_energy += static_cast<double>(e_tx[0]) * dt_d;
         }
     }
-    const Scalar inv_e_ref = static_cast<Scalar>(1.0 / std::max(1e-12, ref_tx_energy));
+    const Scalar inv_e_tx_ref = static_cast<Scalar>(1.0 / std::max(1e-12, ref_tx_energy));
+    const Scalar inv_e_rx_ref = static_cast<Scalar>(1.0 / std::max(1e-12, ref_rx_energy));
 
     // 2. MultiScalePyramid2D + Helmholtz filter + ContinuationSchedule + AdamOptimizer
     const Scalar r_min = static_cast<Scalar>(cfg.r_min_cells * std::min(dx, dy));
@@ -425,12 +445,13 @@ template <ex::FieldBackend B>
         .weight_decay  = 0.0,
         .max_grad_norm = 5.0,
     });
+    const size_t beta_ramp_epochs = std::max<size_t>(1, (cfg.epochs * 3) / 4);
     ex::ContinuationSchedule sched {
         .beta_init    = cfg.beta_init,
         .beta_max     = cfg.beta_max,
         .tau_init     = 1.0,
         .tau_min      = 0.1,
-        .total_epochs = cfg.epochs,
+        .total_epochs = beta_ramp_epochs,
     };
 
     const ex::TrajectoryCheckpointConfig traj_cfg {
@@ -476,13 +497,12 @@ template <ex::FieldBackend B>
         };
         auto dt_fn = [&](const ex::SimulationState<B> &, Scalar) -> Scalar { return dt_s; };
 
-        auto running_loss_fn = [&](const ex::SimulationState<B> &ys, Scalar t_cur, Scalar dt, size_t) -> Float {
+        auto running_loss_fn = [&](const ex::SimulationState<B> &ys, Scalar, Scalar dt, size_t step) -> Float {
             const Float &ez = ys.field(ids.ez);
             Float ez2       = ez * ez;
-            Float tx_step   = dr::sum(masks.tx_monitor * ez2) * masks.tx_norm * dt * inv_e_ref;
-            Float rx_step   = (t_cur >= rx_gate_t)
-                                  ? (dr::sum(masks.rx_monitor * ez2) * masks.rx_norm * dt * inv_e_ref)
-                                  : B::zeros(1);
+            Float tx_step   = dr::sum(masks.tx_monitor * ez2) * masks.tx_norm * dt * inv_e_tx_ref;
+            Float ez_refl   = dr::gather<Float>(ez, masks.rx_idx) - ref_rx_ez[step];
+            Float rx_step   = dr::sum(ez_refl * ez_refl) * masks.rx_norm * dt * inv_e_rx_ref;
             if (compute_metrics && !dr::grad_enabled(ez)) {
                 dr::eval(tx_step, rx_step);
                 tx_acc += static_cast<double>(tx_step[0]);
@@ -654,10 +674,14 @@ template <ex::FieldBackend B>
                       << " Tpk=" << ev_n.peak_temp << " H=" << hurst_v << " D_B=" << dbox_v << "\n";
         }
 
-        if (ep + 1 < cfg.epochs)
+        if (ep + 1 < cfg.epochs) {
+            const double prog = static_cast<double>(ep + 1) / static_cast<double>(std::max<size_t>(1, cfg.epochs));
+            const double lr_ep = cfg.lr_study1 * (0.2 + 0.8 * 0.5 * (1.0 + std::cos(std::numbers::pi * prog)));
+            adam.set_lr(lr_ep);
             adam.step();
-        else
+        } else {
             ds.detach_in_place();
+        }
     }
     conv_csv.close();
 
@@ -905,12 +929,13 @@ template <ex::FieldBackend B>
         .weight_decay  = 0.0,
         .max_grad_norm = 5.0,
     });
+    const size_t beta_ramp_epochs = std::max<size_t>(1, (cfg.epochs * 3) / 4);
     ex::ContinuationSchedule sched {
         .beta_init    = cfg.beta_init,
         .beta_max     = cfg.beta_max,
         .tau_init     = 1.0,
         .tau_min      = 0.1,
-        .total_epochs = cfg.epochs,
+        .total_epochs = beta_ramp_epochs,
     };
 
     const Scalar r_min = static_cast<Scalar>(cfg.r_min_cells * std::min(dx, dy));
@@ -944,15 +969,15 @@ template <ex::FieldBackend B>
     y0.eval();
 
     const Scalar inv_ttot  = static_cast<Scalar>(1.0 / std::max(1e-12, t_total));
-    const Scalar beta_foc  = Scalar(3.5);
-    const Scalar w_shadow  = Scalar(2.5);
+    const Scalar beta_foc  = Scalar(30.0);
+    const Scalar w_shadow  = Scalar(12.0);
     const Scalar w_thermal = Scalar(10.0);
     const Scalar t_lim     = static_cast<Scalar>(cfg.t_limit);
-    const Scalar w_bin     = Scalar(0.05);
-    const Scalar w_sep     = Scalar(25.0);
-    const Scalar w_pars    = Scalar(2.0e-4);
-    const Scalar w_ener    = Scalar(0.05);
-    const Scalar w_slew    = Scalar(2.0e-4);
+    const Scalar w_bin     = Scalar(0.03);
+    const Scalar w_sep     = Scalar(12.0);
+    const Scalar w_pars    = Scalar(2.0e-5);
+    const Scalar w_ener    = Scalar(4.0e-3);
+    const Scalar w_slew    = Scalar(1.0e-5);
     const size_t max_box   = std::max<size_t>(4, std::min(nx, ny) / 8);
 
     std::ofstream conv_csv(study_dir / "study2_convergence.csv", std::ios::trunc);
@@ -1087,10 +1112,14 @@ template <ex::FieldBackend B>
                       << " focus=" << f_ratio << " Tpk=" << pk_t << " D_B=" << dbox_v << "\n";
         }
 
-        if (ep + 1 < cfg.epochs)
+        if (ep + 1 < cfg.epochs) {
+            const double prog = static_cast<double>(ep + 1) / static_cast<double>(std::max<size_t>(1, cfg.epochs));
+            const double lr_ep = cfg.lr_study2 * (0.2 + 0.8 * 0.5 * (1.0 + std::cos(std::numbers::pi * prog)));
+            adam.set_lr(lr_ep);
             adam.step();
-        else
+        } else {
             ds.detach_in_place();
+        }
     }
     conv_csv.close();
 
