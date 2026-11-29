@@ -29,6 +29,8 @@ struct RunConfig {
     size_t tile_repeats     = 3;     ///< Number of seamless y-periodic coating tiles in Studies 1 & 3
     size_t num_layers       = 4;     ///< Number of material-locked depth layers in Study 3
     bool flush_outer_skin   = true;  ///< Study 3: enforce solid flush aerodynamic outer fairing skin
+    double skin_cells       = 2.0;   ///< Study 3: nominal flush outer skin thickness in grid cells
+    bool mirror_sym_y       = true;  ///< Study 3: enforce +/-theta mirror symmetry inside each periodic tile
     double mass_limit       = 1.25;  ///< Study 3: hard areal-mass ceiling (dimensionless density index)
     size_t epochs           = 60;
     size_t steps            = 420;
@@ -93,6 +95,7 @@ struct Study3Summary {
     double abs_tm30           = 0.0;
     double abs_tm45           = 0.0;
     double abs_te0            = 0.0;
+    double abs_te45           = 0.0;
     double snapped_abs_tm0    = 0.0;
     double snapped_abs_eroded = 0.0;
     double snapped_abs_dilated = 0.0;
@@ -191,16 +194,23 @@ template <ex::FieldBackend B>
 [[nodiscard]] ObliqueBeam<B> make_oblique_beam(const typename B::Float &x,
                                                const typename B::Float &y,
                                                typename B::Scalar dx,
-                                               double angle_deg) {
+                                               double angle_deg,
+                                               double y_max = 1.0) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
 
-    const double rad   = angle_deg * (std::numbers::pi / 180.0);
-    const double sin_t = std::sin(rad);
-    const double tan_t = std::tan(rad);
-    // Aim beam center at front-face center (kCoatMinX, 0.50)
-    const double y_src = 0.50 - (kCoatMinX - kSourceX) * tan_t;
-    const double sig_y = std::max(0.12, 0.24 - 0.14 * std::abs(sin_t));
+    const double rad    = angle_deg * (std::numbers::pi / 180.0);
+    const double sin_t  = std::sin(rad);
+    const double tan_t  = std::tan(rad);
+    const double y_mid  = 0.5 * y_max;
+    const double rx_mid = 0.5 * (kRxMinX + kRxMaxX);
+    // Center the full incident -> back-PEC-reflected lateral span [y_src, y_pec_rx] around y_mid
+    // so both front-face and bare-PEC reference reflections land inside rx_monitor without PML walk-off.
+    const double walk   = ((kCoatMaxX - kSourceX) + (kCoatMaxX - rx_mid)) * tan_t;
+    const double y_src  = (y_max > 1.25)
+                              ? (y_mid - 0.5 * walk)
+                              : (0.50 - (kCoatMinX - kSourceX) * tan_t);
+    const double sig_y  = std::max(0.14, 0.24 - 0.14 * std::abs(sin_t));
 
     const Scalar sx = Scalar(1.5) * dx;
     Float dx_s      = (x - static_cast<Scalar>(kSourceX)) / sx;
@@ -1875,6 +1885,8 @@ template <ex::FieldBackend B>
     const size_t ny        = ny_tile * n_tiles;
     const size_t n_cells   = nx * ny;
     const size_t pml_cells = std::max<size_t>(8, nx / 10);
+    // Preserve exact square Yee cells (dx == dy) for arbitrary rectangular aperture ny != nx
+    const double y_max     = static_cast<double>(ny) / static_cast<double>(nx);
 
     ex::StaggeredGrid2D<B> stag({
         .nx       = nx,
@@ -1882,7 +1894,7 @@ template <ex::FieldBackend B>
         .x_min    = 0.0,
         .x_max    = 1.0,
         .y_min    = 0.0,
-        .y_max    = 1.0,
+        .y_max    = y_max,
         .topology = ex::BoundaryTopology::Clamped,
     });
 
@@ -1895,7 +1907,7 @@ template <ex::FieldBackend B>
         .x_min    = 0.5 * dx,
         .x_max    = 1.0 - 0.5 * dx,
         .y_min    = 0.5 * dy,
-        .y_max    = 1.0 - 0.5 * dy,
+        .y_max    = y_max - 0.5 * dy,
         .topology = ex::BoundaryTopology::Clamped,
     });
 
@@ -1909,7 +1921,7 @@ template <ex::FieldBackend B>
         .topology = ex::BoundaryTopology::Periodic,
     });
 
-    // Map single unit cell (nx x ny_tile) -> n_tiles seamless copies (nx x ny)
+    // Map single unit cell (nx x ny_tile) -> n_tiles seamless copies (nx x ny), plus y-mirror symmetry map
     std::vector<uint32_t> tile_map_h(n_cells);
     for (size_t iy = 0; iy < ny; ++iy) {
         const size_t ty = iy % ny_tile;
@@ -1917,6 +1929,19 @@ template <ex::FieldBackend B>
             tile_map_h[iy * nx + ix] = static_cast<uint32_t>(ty * nx + ix);
     }
     UInt32 tile_gather_idx = dr::load<UInt32>(tile_map_h.data(), tile_map_h.size());
+
+    std::vector<uint32_t> flip_y_h(nx * ny_tile);
+    for (size_t iy = 0; iy < ny_tile; ++iy) {
+        const size_t fy = ny_tile - 1 - iy;
+        for (size_t ix = 0; ix < nx; ++ix)
+            flip_y_h[iy * nx + ix] = static_cast<uint32_t>(fy * nx + ix);
+    }
+    UInt32 tile_flip_y_idx = dr::load<UInt32>(flip_y_h.data(), flip_y_h.size());
+    auto symmetrize_tile = [&](const Float &f) -> Float {
+        if (!cfg.mirror_sym_y)
+            return f;
+        return Scalar(0.5) * (f + dr::gather<Float>(f, tile_flip_y_idx));
+    };
 
     // Build fixed-thickness depth-layer index maps for full grid (n_cells) and tile grid (nx * ny_tile)
     const double layer_thick = (detail::kCoatMaxX - detail::kCoatMinX) / static_cast<double>(n_layers);
@@ -1963,7 +1988,7 @@ template <ex::FieldBackend B>
     Float pec_visual_cc = dr::select((cx >= Scalar(detail::kCoatMaxX)) & (cx < Scalar(detail::kCoatMaxX + 0.05)),
                                      Float(Scalar(1)), Float(Scalar(0)));
 
-    // Aerodynamic flush outer fairing skin masks on tile grid (nominal = 3 cells, eroded = 2, dilated = 4)
+    // Aerodynamic flush outer fairing skin masks on tile grid (nominal = skin_cells, eroded = max(1, s-1), dilated = s+1)
     auto make_skin_mask = [&](double cells_thick) -> Float {
         if (!cfg.flush_outer_skin || cells_thick <= 0.0)
             return B::zeros(nx * ny_tile);
@@ -1972,9 +1997,9 @@ template <ex::FieldBackend B>
                           (tile_grid.coords_x() < Scalar(x_end)),
                           Float(Scalar(1)), Float(Scalar(0)));
     };
-    Float skin_ero_tile = make_skin_mask(2.0);
-    Float skin_nom_tile = make_skin_mask(3.0);
-    Float skin_dil_tile = make_skin_mask(4.0);
+    Float skin_ero_tile = make_skin_mask(std::max(1.0, cfg.skin_cells - 1.0));
+    Float skin_nom_tile = make_skin_mask(cfg.skin_cells);
+    Float skin_dil_tile = make_skin_mask(cfg.skin_cells + 1.0);
     dr::eval(skin_ero_tile, skin_nom_tile, skin_dil_tile);
 
     Float non_pec_v  = dr::select(vx < Scalar(detail::kCoatMaxX), Float(Scalar(1)), Float(Scalar(0)));
@@ -1982,9 +2007,11 @@ template <ex::FieldBackend B>
     Float non_pec_fx = dr::select(stag.fx_x() < Scalar(detail::kCoatMaxX), Float(Scalar(1)), Float(Scalar(0)));
     Float non_pec_fy = dr::select(stag.fy_x() < Scalar(detail::kCoatMaxX), Float(Scalar(1)), Float(Scalar(0)));
 
+    const double rx_y_min = 0.14;
+    const double rx_y_max = std::max(0.86, y_max - 0.14);
     auto build_rx_indices = [&](const Float &x_arr, const Float &y_arr) -> std::pair<UInt32, Scalar> {
         Float m = dr::select((x_arr >= Scalar(detail::kRxMinX)) & (x_arr <= Scalar(detail::kRxMaxX)) &
-                             (y_arr >= Scalar(0.14)) & (y_arr <= Scalar(0.86)),
+                             (y_arr >= Scalar(rx_y_min)) & (y_arr <= Scalar(rx_y_max)),
                              Float(Scalar(1)), Float(Scalar(0)));
         auto mh = B::to_host(m);
         std::vector<uint32_t> ids_v;
@@ -1998,12 +2025,14 @@ template <ex::FieldBackend B>
     auto [rx_idx_tm, rx_norm_tm] = build_rx_indices(vx, vy);
     auto [rx_idx_te, rx_norm_te] = build_rx_indices(cx, cy);
 
-    constexpr size_t kNumProbes = 11;
+    constexpr size_t kNumProbes = 19;
+    const double pr_y_min       = 0.18;
+    const double pr_y_max       = std::max(0.82, y_max - 0.18);
     std::vector<uint32_t> probe_ids_h(kNumProbes);
     const size_t probe_ix = static_cast<size_t>(std::clamp(
         std::llround(0.26 / dx - 0.5), static_cast<long long>(1), static_cast<long long>(nx - 2)));
     for (size_t p = 0; p < kNumProbes; ++p) {
-        double py = 0.20 + 0.60 * static_cast<double>(p) / static_cast<double>(kNumProbes - 1);
+        double py = pr_y_min + (pr_y_max - pr_y_min) * static_cast<double>(p) / static_cast<double>(kNumProbes - 1);
         size_t piy = static_cast<size_t>(std::clamp(
             std::llround(py / dy - 0.5), static_cast<long long>(1), static_cast<long long>(ny - 2)));
         probe_ids_h[p] = static_cast<uint32_t>(piy * nx + probe_ix);
@@ -2011,9 +2040,11 @@ template <ex::FieldBackend B>
     UInt32 probe_idx = dr::load<UInt32>(probe_ids_h.data(), probe_ids_h.size());
 
     Float tile_cells_f = dr::sum(coat_win_tile);
-    dr::eval(tile_gather_idx, pml_cc, pml_fx, pml_fy, pml_v, coat_win_cc, coat_win_tile,
-             pec_visual_cc, non_pec_v, non_pec_cc, non_pec_fx, non_pec_fy, probe_idx, tile_cells_f);
+    Float full_cells_f = dr::sum(coat_win_cc);
+    dr::eval(tile_gather_idx, tile_flip_y_idx, pml_cc, pml_fx, pml_fy, pml_v, coat_win_cc, coat_win_tile,
+             pec_visual_cc, non_pec_v, non_pec_cc, non_pec_fx, non_pec_fy, probe_idx, tile_cells_f, full_cells_f);
     const Scalar inv_tile_coat_cells = Scalar(1) / std::max(Scalar(1), tile_cells_f[0]);
+    const Scalar inv_full_coat_cells = Scalar(1) / std::max(Scalar(1), full_cells_f[0]);
 
     detail::CoupledMaterialParams mat {};
     mat.kappa_solid = max_kappa; // guarantees thermal CFL covers the highest-kappa catalog material
@@ -2041,11 +2072,12 @@ template <ex::FieldBackend B>
         std::vector<std::array<double, kNumProbes>> pec_scat_probes;
     };
 
-    std::vector<IncidentCase> cases(4);
+    std::vector<IncidentCase> cases(5);
     cases[0].name = "tm_0";  cases[0].is_te = false; cases[0].angle_deg = 0.0;
     cases[1].name = "tm_30"; cases[1].is_te = false; cases[1].angle_deg = 30.0;
     cases[2].name = "tm_45"; cases[2].is_te = false; cases[2].angle_deg = 45.0;
     cases[3].name = "te_0";  cases[3].is_te = true;  cases[3].angle_deg = 0.0;
+    cases[4].name = "te_45"; cases[4].is_te = true;  cases[4].angle_deg = 45.0;
 
     {
         dr::suspend_grad<Float> no_grad;
@@ -2054,8 +2086,8 @@ template <ex::FieldBackend B>
         Float zero_sig = B::zeros(n_cells);
         Float void_kap = B::full(static_cast<Scalar>(mat.kappa_void), n_cells);
         for (auto &c : cases) {
-            c.beam = c.is_te ? detail::make_oblique_beam<B>(cx, cy, stag.dx(), c.angle_deg)
-                             : detail::make_oblique_beam<B>(vx, vy, stag.dx(), c.angle_deg);
+            c.beam = c.is_te ? detail::make_oblique_beam<B>(cx, cy, stag.dx(), c.angle_deg, y_max)
+                             : detail::make_oblique_beam<B>(vx, vy, stag.dx(), c.angle_deg, y_max);
             c.free_rx.resize(cfg.steps);
             c.free_probes.resize(cfg.steps);
             c.pec_scat_probes.resize(cfg.steps);
@@ -2113,6 +2145,14 @@ template <ex::FieldBackend B>
             c.inv_pec_energy  = static_cast<Scalar>(1.0 / c.pec_refl_energy);
         }
     }
+    std::cout << "[study3] grid=" << nx << "x" << ny << " (Lx=1.00, Ly=" << std::fixed << std::setprecision(2)
+              << y_max << "), tiles=" << n_tiles << " (Py=" << std::setprecision(3)
+              << (static_cast<double>(ny_tile) * dy * detail::kCarrierFreq) << " lambda0), sym_y="
+              << (cfg.mirror_sym_y ? 1 : 0) << ", skin=" << std::setprecision(1)
+              << (cfg.flush_outer_skin ? cfg.skin_cells : 0.0) << " cells, E_pec(tm0/30/45,te0/45)="
+              << std::setprecision(4) << cases[0].pec_refl_energy << "/" << cases[1].pec_refl_energy << "/"
+              << cases[2].pec_refl_energy << "/" << cases[3].pec_refl_energy << "/"
+              << cases[4].pec_refl_energy << "\n";
 
     // 2. DesignSpace: periodic unit-cell pyramid + unbiased per-layer catalog material logits
     const Scalar r_min = static_cast<Scalar>(cfg.r_min_cells * std::min(dx, dy));
@@ -2132,7 +2172,7 @@ template <ex::FieldBackend B>
     ex::MultiScalePyramid2D<B> pyramid({
         .nx              = nx,
         .ny              = ny_tile,
-        .num_octaves     = 5,
+        .num_octaves     = (ny_tile >= 20) ? size_t(5) : size_t(4),
         .fine_downsample = 1,
         .init_hurst      = 0.75,
         .periodic        = true,
@@ -2196,7 +2236,8 @@ template <ex::FieldBackend B>
     };
 
     const Scalar t_lim     = static_cast<Scalar>(cfg.t_limit);
-    const Scalar w_thermal = Scalar(22.0);
+    const Scalar w_th_pk   = Scalar(10.0);
+    const Scalar w_th_mean = Scalar(35.0);
 
     struct CaseEval {
         double loss        = 0.0;
@@ -2258,8 +2299,13 @@ template <ex::FieldBackend B>
         };
 
         auto terminal_loss_fn = [&](const ex::SimulationState<B> &yf, Scalar) -> Float {
-            Float exc = dr::maximum(Float(Scalar(0)), yf.field(ids_c.temp) - t_lim);
-            return w_thermal * dr::mean(exc * exc);
+            // Coating-normalized mean exceedance + C2-smooth p=4 peak-hotspot penalty (no air/PML dilution)
+            Float exc      = dr::maximum(Float(Scalar(0)), yf.field(ids_c.temp) - t_lim);
+            Float e2       = exc * exc;
+            Float e4_sum   = dr::sum(e2 * e2);
+            constexpr Scalar eps_th = Scalar(1e-8);
+            Float pk_term  = dr::sqrt(e4_sum + eps_th * eps_th) - eps_th;
+            return w_th_pk * pk_term + w_th_mean * dr::sum(e2) * inv_full_coat_cells;
         };
 
         auto res = ex::checkpointed_trajectory_and_backward<B>(
@@ -2287,12 +2333,12 @@ template <ex::FieldBackend B>
     std::ofstream conv_csv(study_dir / "study3_convergence.csv", std::ios::trunc);
     EXIGENCE_CHECK(conv_csv.is_open(), "Failed to open study3_convergence.csv");
     conv_csv << "epoch,beta,tau,total_loss,phys_loss,L_eroded,L_nominal,L_dilated,"
-             << "A_tm0,A_tm30,A_tm45,A_te0,peak_temp,vol_frac,grayness,discreteness,"
+             << "A_tm0,A_tm30,A_tm45,A_te0,A_te45,peak_temp,vol_frac,grayness,discreteness,"
              << "areal_mass,areal_cost,hurst,fractal_dim\n"
              << std::setprecision(8);
 
     const Scalar vol_cap_s3 = static_cast<Scalar>(cfg.flush_outer_skin
-                                                      ? std::max(cfg.vol_max_window, 0.58)
+                                                      ? std::max(cfg.vol_max_window, 0.56)
                                                       : cfg.vol_max_window);
     const Scalar w_vol      = Scalar(14.0);
     const Scalar w_tv       = Scalar(0.012);
@@ -2327,12 +2373,12 @@ template <ex::FieldBackend B>
         const Scalar w_bin  = static_cast<Scalar>(0.03 + 0.09 * b_prog);
         const Scalar w_disc = static_cast<Scalar>(0.18 * t_prog);
 
-        // 1. Detached primal periodic geometry (with flush outer fairing skin) + per-layer softmax materials
+        // 1. Detached primal periodic symmetric geometry (with flush outer fairing skin) + per-layer softmax materials
         Float rho_tilde_tile_det, re_full_det, rn_full_det, rd_full_det;
         Float eps_l_det, sig_l_det, kap_l_det;
         {
             dr::suspend_grad<Float> no_grad;
-            Float raw_tile     = ex::sigmoid_unit<B>(pyramid.synthesize());
+            Float raw_tile     = symmetrize_tile(ex::sigmoid_unit<B>(pyramid.synthesize()));
             rho_tilde_tile_det = ex::helmholtz_filter_2d(tile_grid, raw_tile, r_min, helm_det_cfg);
             auto tri_tile      = ex::robust_project_triplet<B>(rho_tilde_tile_det, beta_s, eta_s, deta_s);
             Float re_tile      = apply_skin(tri_tile.eroded,  skin_ero_tile);
@@ -2357,27 +2403,28 @@ template <ex::FieldBackend B>
             }
         }
 
-        // 2. Checkpointed physics adjoints across 7 branches:
-        //    Nominal: TM 0, TM 30, TM 45, TE 0
-        //    Fabrication tolerance: eroded TM 0, dilated TM 0, AND eroded TM 45 (prevents fragile oblique tips!)
+        // 2. Checkpointed physics adjoints across 8 branches:
+        //    Nominal: TM 0, TM 30, TM 45, TE 0, TE 45 (dual-pol wide-angle)
+        //    Fabrication tolerance: eroded TM 0, dilated TM 0, and eroded TM 45
         auto ev_tm0   = eval_case_and_grad(cases[0], rn_full_det, eps_l_det, sig_l_det, kap_l_det);
         auto ev_tm30  = eval_case_and_grad(cases[1], rn_full_det, eps_l_det, sig_l_det, kap_l_det);
         auto ev_tm45  = eval_case_and_grad(cases[2], rn_full_det, eps_l_det, sig_l_det, kap_l_det);
         auto ev_te0   = eval_case_and_grad(cases[3], rn_full_det, eps_l_det, sig_l_det, kap_l_det);
+        auto ev_te45  = eval_case_and_grad(cases[4], rn_full_det, eps_l_det, sig_l_det, kap_l_det);
         auto ev_ero   = eval_case_and_grad(cases[0], re_full_det, eps_l_det, sig_l_det, kap_l_det);
         auto ev_dil   = eval_case_and_grad(cases[0], rd_full_det, eps_l_det, sig_l_det, kap_l_det);
         auto ev_ero45 = eval_case_and_grad(cases[2], re_full_det, eps_l_det, sig_l_det, kap_l_det);
 
         const double alpha = cfg.robust_alpha;
-        const std::array<double, 4> ang_l { ev_tm0.loss, ev_tm30.loss, ev_tm45.loss, ev_te0.loss };
-        const double m_ang = std::max({ ang_l[0], ang_l[1], ang_l[2], ang_l[3] });
-        std::array<double, 4> w_ang {};
+        const std::array<double, 5> ang_l { ev_tm0.loss, ev_tm30.loss, ev_tm45.loss, ev_te0.loss, ev_te45.loss };
+        const double m_ang = std::max({ ang_l[0], ang_l[1], ang_l[2], ang_l[3], ang_l[4] });
+        std::array<double, 5> w_ang {};
         double s_ang = 0.0;
-        for (size_t k = 0; k < 4; ++k) {
+        for (size_t k = 0; k < 5; ++k) {
             w_ang[k] = std::exp(alpha * (ang_l[k] - m_ang));
             s_ang += w_ang[k];
         }
-        const double L_ang = m_ang + std::log(s_ang / 4.0) / alpha;
+        const double L_ang = m_ang + std::log(s_ang / 5.0) / alpha;
 
         const std::array<double, 4> rob_l { ev_ero.loss, ev_tm0.loss, ev_dil.loss, ev_ero45.loss };
         const double m_rob = std::max({ rob_l[0], rob_l[1], rob_l[2], rob_l[3] });
@@ -2397,27 +2444,29 @@ template <ex::FieldBackend B>
         const Scalar c_tm30  = static_cast<Scalar>(w_a_tot * (w_ang[1] / s_ang));
         const Scalar c_tm45  = static_cast<Scalar>(w_a_tot * (w_ang[2] / s_ang));
         const Scalar c_te0   = static_cast<Scalar>(w_a_tot * (w_ang[3] / s_ang));
+        const Scalar c_te45  = static_cast<Scalar>(w_a_tot * (w_ang[4] / s_ang));
         const Scalar c_ero   = static_cast<Scalar>(w_r_tot * (w_rob[0] / s_rob));
         const Scalar c_dil   = static_cast<Scalar>(w_r_tot * (w_rob[2] / s_rob));
         const Scalar c_ero45 = static_cast<Scalar>(w_r_tot * (w_rob[3] / s_rob));
 
         Float g_nom_full = c_tm0 * ev_tm0.grad_rho_full + c_tm30 * ev_tm30.grad_rho_full +
-                           c_tm45 * ev_tm45.grad_rho_full + c_te0 * ev_te0.grad_rho_full;
+                           c_tm45 * ev_tm45.grad_rho_full + c_te0 * ev_te0.grad_rho_full +
+                           c_te45 * ev_te45.grad_rho_full;
         Float g_ero_full = c_ero * ev_ero.grad_rho_full + c_ero45 * ev_ero45.grad_rho_full;
         Float g_dil_full = c_dil * ev_dil.grad_rho_full;
 
         Float g_eps_l = c_tm0 * ev_tm0.grad_eps_l + c_tm30 * ev_tm30.grad_eps_l +
                         c_tm45 * ev_tm45.grad_eps_l + c_te0 * ev_te0.grad_eps_l +
-                        c_ero * ev_ero.grad_eps_l + c_dil * ev_dil.grad_eps_l +
-                        c_ero45 * ev_ero45.grad_eps_l;
+                        c_te45 * ev_te45.grad_eps_l + c_ero * ev_ero.grad_eps_l +
+                        c_dil * ev_dil.grad_eps_l + c_ero45 * ev_ero45.grad_eps_l;
         Float g_sig_l = c_tm0 * ev_tm0.grad_sig_l + c_tm30 * ev_tm30.grad_sig_l +
                         c_tm45 * ev_tm45.grad_sig_l + c_te0 * ev_te0.grad_sig_l +
-                        c_ero * ev_ero.grad_sig_l + c_dil * ev_dil.grad_sig_l +
-                        c_ero45 * ev_ero45.grad_sig_l;
+                        c_te45 * ev_te45.grad_sig_l + c_ero * ev_ero.grad_sig_l +
+                        c_dil * ev_dil.grad_sig_l + c_ero45 * ev_ero45.grad_sig_l;
         Float g_kap_l = c_tm0 * ev_tm0.grad_kap_l + c_tm30 * ev_tm30.grad_kap_l +
                         c_tm45 * ev_tm45.grad_kap_l + c_te0 * ev_te0.grad_kap_l +
-                        c_ero * ev_ero.grad_kap_l + c_dil * ev_dil.grad_kap_l +
-                        c_ero45 * ev_ero45.grad_kap_l;
+                        c_te45 * ev_te45.grad_kap_l + c_ero * ev_ero.grad_kap_l +
+                        c_dil * ev_dil.grad_kap_l + c_ero45 * ev_ero45.grad_kap_l;
         dr::eval(g_nom_full, g_ero_full, g_dil_full, g_eps_l, g_sig_l, g_kap_l);
 
         // 3. Joint geometry-projection + flush skin + material-simplex + hard mass cap backward
@@ -2474,7 +2523,7 @@ template <ex::FieldBackend B>
         Float lambda = ex::solve_linear_adjoint<B>(helm_matvec, dL_drt, true, helm_det_cfg).solution;
         dr::eval(lambda);
 
-        Float raw_tile_att = ex::sigmoid_unit<B>(pyramid.synthesize());
+        Float raw_tile_att = symmetrize_tile(ex::sigmoid_unit<B>(pyramid.synthesize()));
         Float surr_geom    = dr::sum(raw_tile_att * lambda);
         dr::backward(surr_geom);
 
@@ -2490,17 +2539,19 @@ template <ex::FieldBackend B>
         const double cost_v  = static_cast<double>(areal_cost[0]);
         const double hurst_v = static_cast<double>(pyramid.hurst()[0]);
         const double dbox_v  = static_cast<double>(d_box[0]);
-        const double pk_t    = std::max({ ev_tm0.peak_temp, ev_tm30.peak_temp, ev_tm45.peak_temp, ev_te0.peak_temp });
+        const double pk_t    = std::max({ ev_tm0.peak_temp, ev_tm30.peak_temp, ev_tm45.peak_temp,
+                                          ev_te0.peak_temp, ev_te45.peak_temp });
 
         const double a_tm0  = std::clamp(1.0 - ev_tm0.reflectance,  -1.0, 1.0);
         const double a_tm30 = std::clamp(1.0 - ev_tm30.reflectance, -1.0, 1.0);
         const double a_tm45 = std::clamp(1.0 - ev_tm45.reflectance, -1.0, 1.0);
         const double a_te0  = std::clamp(1.0 - ev_te0.reflectance,  -1.0, 1.0);
+        const double a_te45 = std::clamp(1.0 - ev_te45.reflectance, -1.0, 1.0);
 
         conv_csv << ep << "," << static_cast<double>(beta_s) << "," << static_cast<double>(tau_s)
                  << "," << total_l << "," << L_phys
                  << "," << ev_ero.loss << "," << ev_tm0.loss << "," << ev_dil.loss
-                 << "," << a_tm0 << "," << a_tm30 << "," << a_tm45 << "," << a_te0
+                 << "," << a_tm0 << "," << a_tm30 << "," << a_tm45 << "," << a_te0 << "," << a_te45
                  << "," << pk_t << "," << vol_v << "," << gray_v << "," << disc_v
                  << "," << mass_v << "," << cost_v << "," << hurst_v << "," << dbox_v << "\n";
 
@@ -2512,6 +2563,7 @@ template <ex::FieldBackend B>
             summary.abs_tm30           = a_tm30;
             summary.abs_tm45           = a_tm45;
             summary.abs_te0            = a_te0;
+            summary.abs_te45           = a_te45;
             summary.final_vol_frac     = vol_v;
             summary.final_grayness     = gray_v;
             summary.final_discreteness = disc_v;
@@ -2540,7 +2592,8 @@ template <ex::FieldBackend B>
         if (ep % 10 == 0 || ep + 1 == cfg.epochs) {
             std::cout << "[study3] ep=" << std::setw(3) << ep
                       << " loss=" << std::fixed << std::setprecision(4) << total_l
-                      << " A(TM0/30/45,TE0)=" << a_tm0 << "/" << a_tm30 << "/" << a_tm45 << "/" << a_te0
+                      << " A(TM0/30/45,TE0/45)=" << a_tm0 << "/" << a_tm30 << "/" << a_tm45
+                      << "/" << a_te0 << "/" << a_te45
                       << " vol=" << vol_v << " gray=" << gray_v << " disc=" << disc_v
                       << " mass=" << mass_v << " Tpk=" << pk_t << "\n";
         }
@@ -2564,7 +2617,7 @@ template <ex::FieldBackend B>
     std::vector<Scalar> snap_eps(n_layers), snap_sig(n_layers), snap_kap(n_layers);
     {
         dr::suspend_grad<Float> no_grad;
-        Float raw_f = ex::sigmoid_unit<B>(pyramid.synthesize());
+        Float raw_f = symmetrize_tile(ex::sigmoid_unit<B>(pyramid.synthesize()));
         Float rt_f  = ex::helmholtz_filter_2d(tile_grid, raw_f, r_min, helm_det_cfg);
         auto tri_f  = ex::robust_project_triplet<B>(
             rt_f, static_cast<Scalar>(beta_max_s3), Scalar(0.5), static_cast<Scalar>(cfg.delta_eta));
@@ -2619,7 +2672,7 @@ template <ex::FieldBackend B>
         std::ofstream lcsv(study_dir / "study3_layers.csv", std::ios::trunc);
         EXIGENCE_CHECK(lcsv.is_open(), "Failed to open study3_layers.csv");
         lcsv << "layer,x_min,x_max,material,eps_r,sigma,kappa,mass_index,cost_index,"
-             << "fill_frac,p_ptfe,p_carbon,p_sic,p_graphite\n" << std::setprecision(8);
+             << "fill_frac,p_ptfe,p_carbon,p_sic,p_ferrite\n" << std::setprecision(8);
         for (size_t l = 0; l < n_layers; ++l) {
             const auto &m = catalog[layer_winner[l]];
             double ffrac  = (layer_cnt[l] > 0) ? (layer_fill_sum[l] / static_cast<double>(layer_cnt[l])) : 0.0;
@@ -2745,7 +2798,7 @@ template <ex::FieldBackend B>
     Float ez_rms_tm0 = B::zeros(n_cells);
     Float ez_rms_tm45 = B::zeros(n_cells);
 
-    std::array<double, 4> snap_abs_nom {}, snap_tpk_nom {};
+    std::array<double, 5> snap_abs_nom {}, snap_tpk_nom {};
     for (size_t ci = 0; ci < cases.size(); ++ci) {
         auto [ab, tp] = run_eval_detached(
             cases[ci], rn_f, eps_snap_cc, sig_snap_cc, kap_snap_cc,

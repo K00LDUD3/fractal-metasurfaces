@@ -12,10 +12,14 @@ void print_usage(const char *argv0) {
         << "Usage: " << argv0 << " [options]\n"
         << "  --study <all|1|2|3>    Study selector (default: all)\n"
         << "  --backend <cuda|llvm>  Execution backend (default: cuda)\n"
-        << "  --nx <int>             Grid cells along x and y (default: 96)\n"
+        << "  --nx <int>             Grid cells along x (and y unless --ny is set; default: 96)\n"
+        << "  --ny <int>             Grid cells along y (square cells => Ly = ny/nx; default: nx)\n"
         << "  --tiles <int>          Periodic y-tile repeats for Studies 1 & 3 (default: 3)\n"
         << "  --layers <int>         Material-locked depth layers for Study 3 (default: 4)\n"
+        << "  --r-min <double>       Helmholtz minimum feature radius in grid cells (default: 2.5)\n"
+        << "  --skin-cells <double>  Flush outer skin nominal thickness in cells for Study 3 (default: 2.0)\n"
         << "  --no-flush-skin        Disable flush aerodynamic outer fairing skin in Study 3\n"
+        << "  --no-mirror-sym        Disable +/-theta y-mirror symmetry inside Study 3 periodic tiles\n"
         << "  --mass-limit <double>  Areal-mass ceiling for Study 3 (default: 1.25)\n"
         << "  --vol-max <double>     Window solid fill ceiling for Studies 1 & 3 (default: 0.50)\n"
         << "  --epochs <int>         Optimization epochs per study (default: 60)\n"
@@ -52,8 +56,8 @@ void dispatch_studies(const std::string &study, const metasurface::RunConfig &cf
     if (study == "all" || study == "3") {
         auto s3 = metasurface::run_study3_layered_multimaterial<B>(cfg);
         std::cout << "[study3] done: loss " << s3.init_loss << " -> " << s3.final_loss
-                  << ", A(TM0/30/45,TE0)=" << s3.abs_tm0 << "/" << s3.abs_tm30
-                  << "/" << s3.abs_tm45 << "/" << s3.abs_te0
+                  << ", A(TM0/30/45,TE0/45)=" << s3.abs_tm0 << "/" << s3.abs_tm30
+                  << "/" << s3.abs_tm45 << "/" << s3.abs_te0 << "/" << s3.abs_te45
                   << ", snapped(nom/ero/dil/-10%/+10%)=" << s3.snapped_abs_tm0
                   << "/" << s3.snapped_abs_eroded << "/" << s3.snapped_abs_dilated
                   << "/" << s3.snapped_abs_mat_lo << "/" << s3.snapped_abs_mat_hi
@@ -89,6 +93,7 @@ int main(int argc, char **argv) {
         return std::string(argv[++i]);
     };
 
+    bool ny_explicit    = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--help" || arg == "-h") {
@@ -101,13 +106,23 @@ int main(int argc, char **argv) {
         } else if (arg == "--nx") {
             size_t n = static_cast<size_t>(std::stoull(require_value(i, arg)));
             cfg.nx   = n;
-            cfg.ny   = n;
+            if (!ny_explicit)
+                cfg.ny = n;
+        } else if (arg == "--ny") {
+            cfg.ny      = static_cast<size_t>(std::stoull(require_value(i, arg)));
+            ny_explicit = true;
         } else if (arg == "--tiles") {
             cfg.tile_repeats = static_cast<size_t>(std::stoull(require_value(i, arg)));
         } else if (arg == "--layers") {
             cfg.num_layers = static_cast<size_t>(std::stoull(require_value(i, arg)));
+        } else if (arg == "--r-min") {
+            cfg.r_min_cells = std::stod(require_value(i, arg));
+        } else if (arg == "--skin-cells") {
+            cfg.skin_cells = std::stod(require_value(i, arg));
         } else if (arg == "--no-flush-skin") {
             cfg.flush_outer_skin = false;
+        } else if (arg == "--no-mirror-sym") {
+            cfg.mirror_sym_y = false;
         } else if (arg == "--mass-limit") {
             cfg.mass_limit = std::stod(require_value(i, arg));
         } else if (arg == "--vol-max") {

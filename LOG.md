@@ -219,3 +219,48 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 1. **Super-wavelength grating lobes at `TM 45 deg` (`S11 = +2.76 dB` at `1.33 f0`, `A_tm45 = 46.6%`)**: With `3` tiles across `L = 1`, the periodic unit-cell pitch is `P_y = L/3 = 2.17 lambda_0`. At `45 deg` incidence and `1.33 f0` (`P_y / lambda = 2.88`), the slanted internal ribs excite propagating Floquet diffraction orders (`m = -2` scatters nearly normal at `~0.7 deg` straight into the receiver probe array, exceeding the bare PEC specular reference on those probes, while `m = -4` retro-reflects near `-43 deg`). Combined with Fresnel s-pol reflection off the flat `eps_r = 2.0` outer PTFE skin, this caps `TM 45 deg` absorption. Moving to a subwavelength or near-subwavelength unit-cell pitch (e.g. `6-8` tiles, `P_y <= 0.8-1.1 lambda_0`, or `128x128` with `12` tiles so `P_y < 0.58 lambda_0`) will shut off higher propagating grating orders at oblique incidence.
 2. **Peak temperature**: `peak_temp` improved from `0.224` (`v3`) to `0.195` (`TM 30 deg` nominal; `0.179` on `TM 0 deg`, `0.133` on `TE 0 deg`), still above `t_limit = 0.12`. Adding a dedicated thermal conduction tie or allowing higher-`kappa` `SiC_Ceramic` in Layer 3 (directly bonded to the PEC heat sink) will pull `Tpk` closer to `0.12`.
 3. **Flush skin thickness**: `3` solid cells (`0.20 lambda_0`) forced Layer 0 to `99.6%` fill; making the flush fairing `2` cells (`~0.13 lambda_0` at `96x96`, or `0.10 lambda_0` at `128x128`) leaves room for sub-skin tapering inside Layer 0 and lowers oblique Fresnel reflection.
+
+
+---
+
+## 2026-11-29 — Entry 6: v5 wide-aperture subwavelength symmetric multi-material coating
+
+### Diagnostics on v4 (two root-cause fixes)
+1. **Oblique bare-PEC reference beam walk-off:** Ray-tracing the `45 deg` bare-PEC reference bounce (`x = 0.20 -> 0.60 -> 0.26`) showed its reflected center landed at `y = 1.08 L` (outside the `1.0 L` domain and absorbed by the top PML). Probe energy checks on `v4`'s `study3_s11_probes.csv` confirmed `TM 45 deg` bare-PEC calibration energy was clipped by `~81%` (`13.2` vs `69.1` at `TM 0 deg`) and `TM 30 deg` by `~57%` (`29.6` vs `69.1`), inflating apparent `TM 45 deg` reflection from a front-face skin by ~5x and causing the artificial `A_tm45 = -0.615` at epoch 0 and `S11 > 0 dB` spike.
+2. **Air/PML dilution of the thermal penalty:** `dr::mean(exc * exc)` averaged hotspot exceedance across all domain cells (including air, PML, and PEC where `T = 0`), diluting the thermal penalty by `~100x` relative to EM reflection loss and leaving `peak_temp` near `0.20` despite `t_limit = 0.12`.
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- **Wide-aperture square-cell domain (`--ny` CLI flag):** Added rectangular `L_x = 1.0, L_y = ny/nx` support preserving exact square Yee cells (`dx == dy`). Ran `v5` at `120 x 192` (`L_x = 1.0, L_y = 1.6`, `dx = dy = 1/120`, `18.5` cells per `lambda_0`), widening `rx_monitor` to `y in [0.14, 1.46]` and `19` S11 probes to `y in [0.18, 1.42]`, and centering the full `[y_src, y_pec_rx]` lateral span around `y_mid = 0.80` in `make_oblique_beam` so both front-face and bare-PEC reflections clear both PMLs by `>= 0.19 L` at `45 deg`.
+- **Subwavelength mirror-symmetric periodic unit cell (`--r-min`, `--skin-cells`, `--no-mirror-sym`):** Increased tiling to `16` tiles (`ny_tile = 12`, unit-cell pitch `P_y = 0.100 L = 0.650 lambda_0`), enforced exact `y`-mirror symmetry (`raw_sym = 0.5 * (raw + flip_y(raw))`) inside each tile for guaranteed `+/-theta` equivalence without blazed-grating tilt, set `r_min = 1.8` cells (`0.098 lambda_0`), and thinned the flush outer aerodynamic fairing skin to `2` cells nominal (`0.108 lambda_0`; `1` eroded, `3` dilated).
+- **Dual-pol wide-angle training & audit:** Added `TE 45 deg` (`cases[4]`) as an 8th checkpointed adjoint branch (`TM 0/30/45 deg`, `TE 0/45 deg`, plus `eroded TM 0`, `dilated TM 0`, `eroded TM 45`) and across all 5 tolerance variants (`25` snapped full-wave evaluations).
+- **Non-diluted `p=4` smooth-peak thermal penalty:** Replaced `dr::mean(exc^2)` with `10.0 * (sqrt(sum(exc^4) + eps^2) - eps) + 35.0 * sum(exc^2) / N_coat` — `C^2`-smooth, zero at `T <= 0.12`, and immune to air/PML dilution.
+- **Plots (`graphs/v5_subwavelength_sym/`):** Updated `scripts/plot_results.py` for rectangular wide-aperture overlays, a 3-unit-cell high-magnification geometry zoom in panel 0 of `02_study3_layers_fields.png`, and automatic `TE 45 deg` plotting (leaving `v1`/`v2`/`v3`/`v4` directories untouched).
+
+### Local run results (`--study 3 --nx 120 --ny 192 --tiles 16 --r-min 1.8 --skin-cells 2 --steps 560 --seg 20 --epochs 70`, CUDA/f64)
+- Build: zero errors, zero warnings. Runtime: ~4 min 30 s.
+- Bare-PEC calibration verification (`E_pec(tm0/30/45, te0/45)`): `0.0084 / 0.0074 / 0.0060 / 0.0085 / 0.0061` (walk-off eliminated; `ep=0` started physically positive on all 5 cases: `A = 0.606 / 0.459 / 0.077 / 0.596 / 0.617`).
+- Resource telemetry (`23,040` cells x `560` steps x `8` branches x `70` epochs):
+  - `VRAM: exigence=0.0 MiB, jit_peak=106.3 MiB, free=4172.4/5795.3 MiB`
+  - `RAM: rss=236.3 MiB, exigence=128.7 MiB, host_ckpt=0.0 MiB`
+  - `IO: queue=0.0 MiB, written=48.52 MiB`
+- Emergent 3-material graded aerodynamic stack (discovered from unbiased 25/25/25/25 init, `disc = 0.0002`, zero snapping drop):
+  - Layer 0 (`0.36-0.42`, front skin): `PTFE_Foam` (`p = 1.0000`, fill `92.8%`) — smooth low-index radome fairing (`eps_r = 2.0, sigma = 0.4`).
+  - Layer 1 (`0.42-0.48`, interior): `Carbon_Epoxy` (`p = 0.9996`, fill `40.4%`) — symmetric cellular honeycomb matching cavities.
+  - Layer 2 (`0.48-0.54`, interior): `Carbon_Epoxy` (`p = 1.0000`, fill `50.7%`) — distributed intermediate absorber (`eps_r = 3.6, sigma = 7.5`).
+  - Layer 3 (`0.54-0.60`, PEC-bonded): `Ferrite_Rubber` (`p = 1.0000`, fill `45.6%`) — castellated high-loss backstop pillars (`eps_r = 9.0, sigma = 34.0`) bonded directly against the `T = 0` PEC heat sink.
+  - `04_study3_layer_evolution.png` captured mid-run multi-physics switching: `Ferrite_Rubber` led Layers 1 and 2 through `ep 35` (`p ~ 0.48 / 0.40`), then flipped cleanly to `Carbon_Epoxy` (`ep 40-52`) once the mass cap and smooth-peak thermal penalty engaged, leaving `Ferrite_Rubber` strictly in Layer 3 on the metal sink.
+- Convergence & manufacturing metrics:
+  - Loss dropped monotonically `0.8416 -> 0.3167` with zero binarization rebound (`grayness`: `0.9142 -> 0.0353`, `disc`: `0.7500 -> 0.0002`).
+  - `vol_frac = 0.5706`, `areal_mass = 1.0440` (under `1.25` cap), `areal_cost = 1.0011`, `open_edges = 0`.
+  - Worst-case `peak_temp` dropped to `0.1366` (`TM 30 deg`), with `TM 0 deg = 0.1209`, `TM 45 deg = 0.1195`, `TE 0 deg = 0.1266`, `TE 45 deg = 0.1083` — pinning thermal rise right onto the `0.12` limit across all 5 cases.
+- Strictly-snapped discrete-material spectral `S11` & 25-case tolerance audit (`study3_s11_probes.csv`, `study3_tolerance_audit.csv`):
+  - `S11 < 0 dB` everywhere across the entire `0.5-1.6 f0` band for all 5 angles/polarizations (grating-lobe positive spike completely eliminated).
+  - `TM 0 deg`: nominal `91.7%` (`S11` min `-20.57 dB`, `-9.67 dB` at `f0`, max `-8.99 dB`), eroded `89.1%`, dilated `93.1%`, `mat -10%` `90.2%`, `mat +10%` `91.9%`.
+  - `TM 30 deg`: nominal `88.4%` (`S11` min `-15.06 dB`, `-9.38 dB` at `f0`, max `-7.73 dB`), eroded `86.9%`, dilated `88.7%`, `mat -10%` `88.5%`, `mat +10%` `87.9%`.
+  - `TM 45 deg`: nominal `71.8%` (`S11` min `-7.52 dB`, `-5.17 dB` at `f0`, max `-3.51 dB`), eroded `70.2%` (`-1.5%` drop), dilated `69.1%`, `mat -10%` `73.6%`, `mat +10%` `69.9%`.
+  - `TE 0 deg`: nominal `84.2%` (`S11` min `-20.03 dB` at `1.11 f0`, narrow cavity peak `-4.05 dB` at `0.98 f0`), eroded `78.5%`, dilated `87.0%`, `mat -10%` `82.7%`, `mat +10%` `85.1%`.
+  - `TE 45 deg`: nominal `78.8%` (`S11` min `-10.73 dB`, `-8.76 dB` at `f0`), eroded `76.2%`, dilated `85.1%`, `mat -10%` `78.3%`, `mat +10%` `78.9%`.
+
+### Open observations / items for next iteration (v6)
+1. **Structural birefringence on `TE 0 deg` near `f0` (`-4.05 dB` dip in absorption):** The straight horizontal `Carbon_Epoxy` honeycomb walls in Layers 1–2 give strong `TM` (`E_z` parallel to walls) matching (`91.7%`) but create a narrow impedance mismatch around `0.98 f0` for `TE 0 deg` (`E_y` perpendicular to walls, `84.2%`). Adding a `TE 30 deg` branch or tuning the smooth-max `robust_alpha` / increasing coating thickness slightly (`0.24 L -> 0.30 L`, `5` plies) can flatten the `TE 0 deg` cavity ripple and push `TM 45 deg` past `85%`.
+2. **Real-world physical frequency/material mapping or 3D unit-cell step:** With `23k` cells using only `106 MiB` VRAM (`< 2%` of the 6 GiB GPU) and `236 MiB` RAM, the next practical leap can either calibrate the catalog directly to physical X-band (`8-12 GHz`) complex permittivity/permeability datasheets (`mm`, `W/mK`, `kg/m^2`, `$/m^2`) or prototype a periodic 3D single-unit-cell (`Bloch/Floquet`) metasurface tile where `TM` and `TE` unify into true 3D polarization-independent (`C4`-symmetric) geometry.

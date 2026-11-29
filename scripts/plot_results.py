@@ -22,26 +22,28 @@ def reshape_grid(df: pd.DataFrame, col: str):
     return xs, ys, z
 
 
-def draw_study1_overlays(ax, scale: float, show_pec_fill: bool = True) -> None:
+def draw_study1_overlays(ax, scale: float, show_pec_fill: bool = True, y_max: float = 1.0, show_seams: bool = True) -> None:
     """Draw source sheet, rx monitor, periodic tile seams, and metal PEC backplate."""
     if show_pec_fill:
         ax.add_patch(
             patches.Rectangle(
-                (0.60 * scale, 0.0), 0.40 * scale, 1.0 * scale,
+                (0.60 * scale, 0.0), 0.40 * scale, y_max * scale,
                 facecolor="#9ca3af", alpha=0.28, edgecolor="none", hatch="///"
             )
         )
     ax.axvline(0.60 * scale, color="#e5e7eb" if not show_pec_fill else "#374151",
                linewidth=1.3, linestyle="-", label="PEC backplate")
     ax.axvline(0.20 * scale, color="#38bdf8", linewidth=1.0, linestyle="--", alpha=0.85)
+    rx_h = max(0.72, y_max - 0.28)
     ax.add_patch(
         patches.Rectangle(
-            (0.24 * scale, 0.14 * scale), 0.04 * scale, 0.72 * scale,
+            (0.24 * scale, 0.14 * scale), 0.04 * scale, rx_h * scale,
             facecolor="none", edgecolor="#facc15", linewidth=0.9, linestyle=":"
         )
     )
-    for seam in (1.0 / 3.0, 2.0 / 3.0):
-        ax.axhline(seam * scale, color="#94a3b8", linewidth=0.7, linestyle=":", alpha=0.75)
+    if show_seams and y_max <= 1.1:
+        for seam in (1.0 / 3.0, 2.0 / 3.0):
+            ax.axhline(seam * scale, color="#94a3b8", linewidth=0.7, linestyle=":", alpha=0.75)
 
 
 def plot_study1_convergence(data_dir: Path, out_dir: Path) -> None:
@@ -361,11 +363,13 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.plot(df["epoch"], df["A_tm30"], linestyle="--", label="TM 30 deg")
         ax.plot(df["epoch"], df["A_tm45"], linestyle="-.", label="TM 45 deg")
         ax.plot(df["epoch"], df["A_te0"], linestyle=":", linewidth=2.0, label="TE 0 deg")
+        if "A_te45" in df.columns:
+            ax.plot(df["epoch"], df["A_te45"], linestyle=(0, (3, 1, 1, 1)), linewidth=1.6, label="TE 45 deg")
         ax.set_xlabel("epoch")
         ax.set_ylabel("absorption A = 1 - R (PEC-backed)")
         ax.set_ylim(0.0, 1.03)
         ax.set_title("Study 3: multi-angle & dual-pol absorption")
-        ax.legend(frameon=False, fontsize=9)
+        ax.legend(frameon=False, fontsize=8.5, ncol=2 if "A_te45" in df.columns else 1)
 
         ax = axes[1, 0]
         ax.plot(df["epoch"], df["grayness"], label="geometry grayness")
@@ -387,7 +391,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax2.set_ylabel("peak dT (norm.)")
         ax.set_title("Study 3: mass, cost & thermal response")
         h1, lab1 = ax.get_legend_handles_labels()
-        ax.legend(h1 + [l3], lab1 + ["peak dT (cap 0.12)"], frameon=False, fontsize=8.5)
+        ax.legend(h1 + [l3], lab1 + ["peak dT (cap 0.12)"], frameon=False, fontsize=8.5, loc="center left")
 
         fig.savefig(out_dir / "01_study3_convergence.png", dpi=180)
         plt.close(fig)
@@ -405,25 +409,34 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         scale = CARRIER_F0
         xs_w = xs * scale
         ys_w = ys * scale
+        y_max = float(ys[-1] + 0.5 * (ys[1] - ys[0]))
         extent = [xs_w[0], xs_w[-1], ys_w[0], ys_w[-1]]
+        wide_ap = y_max > 1.2
 
-        # Discrete colormap: -1=Air, 0=PTFE_Foam, 1=Carbon_Epoxy, 2=SiC_Ceramic, 3=Graphite_Ferrite, 4=PEC
+        # Discrete colormap: -1=Air, 0=PTFE_Foam, 1=Carbon_Epoxy, 2=SiC_Ceramic, 3=Ferrite_Rubber, 4=PEC
         mat_cmap = ListedColormap(["#f8fafc", "#93c5fd", "#475569", "#ea580c", "#581c87", "#cbd5e1"])
         mat_norm = BoundaryNorm([-1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5], mat_cmap.N)
 
-        fig, axes = plt.subplots(1, 4, figsize=(16.8, 4.4), constrained_layout=True)
+        fig, axes = plt.subplots(1, 4, figsize=(17.2, 4.8 if wide_ap else 4.4), constrained_layout=True)
 
         im0 = axes[0].imshow(mat_id, origin="lower", extent=extent, cmap=mat_cmap, norm=mat_norm, interpolation="nearest")
         if rho_e.min() < 0.5 < rho_e.max():
-            axes[0].contour(xs_w, ys_w, rho_e, levels=[0.5], colors="#0284c7", linewidths=0.75)
+            axes[0].contour(xs_w, ys_w, rho_e, levels=[0.5], colors="#0284c7", linewidths=0.85)
         if rho_d.min() < 0.5 < rho_d.max():
-            axes[0].contour(xs_w, ys_w, rho_d, levels=[0.5], colors="#dc2626", linewidths=0.75, linestyles="--")
-        draw_study1_overlays(axes[0], scale, show_pec_fill=False)
+            axes[0].contour(xs_w, ys_w, rho_d, levels=[0.5], colors="#dc2626", linewidths=0.85, linestyles="--")
+        draw_study1_overlays(axes[0], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
         if lay_fp.exists():
             ldf = pd.read_csv(lay_fp)
             for _, row in ldf.iterrows():
-                axes[0].axvline(float(row["x_min"]) * scale, color="#0f172a", linewidth=0.65, linestyle="--", alpha=0.55)
-        axes[0].set_title("Layer-locked materials + contours")
+                axes[0].axvline(float(row["x_min"]) * scale, color="#0f172a", linewidth=0.75, linestyle="--", alpha=0.6)
+        if wide_ap:
+            # Zoom into 3 central subwavelength unit cells so internal lattice, flush skin, and tolerances are crisp
+            y_mid = 0.5 * y_max
+            axes[0].set_xlim(0.32 * scale, 0.65 * scale)
+            axes[0].set_ylim((y_mid - 0.16) * scale, (y_mid + 0.16) * scale)
+            axes[0].set_title("Unit-cell zoom: materials + contours")
+        else:
+            axes[0].set_title("Layer-locked materials + contours")
         axes[0].set_xlabel(r"$x / \lambda_0$")
         axes[0].set_ylabel(r"$y / \lambda_0$")
         cbar0 = fig.colorbar(im0, ax=axes[0], fraction=0.046, ticks=[-1, 0, 1, 2, 3, 4])
@@ -431,8 +444,8 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
 
         im1 = axes[1].imshow(ez0, origin="lower", extent=extent, cmap="magma")
         if rho_n.min() < 0.5 < rho_n.max():
-            axes[1].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.65, alpha=0.85)
-        draw_study1_overlays(axes[1], scale, show_pec_fill=False)
+            axes[1].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.55, alpha=0.8)
+        draw_study1_overlays(axes[1], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
         axes[1].set_title("RMS |Ez| (TM 0 deg, snapped)")
         axes[1].set_xlabel(r"$x / \lambda_0$")
         axes[1].set_ylabel(r"$y / \lambda_0$")
@@ -440,8 +453,8 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
 
         im2 = axes[2].imshow(ez45, origin="lower", extent=extent, cmap="magma")
         if rho_n.min() < 0.5 < rho_n.max():
-            axes[2].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.65, alpha=0.85)
-        draw_study1_overlays(axes[2], scale, show_pec_fill=False)
+            axes[2].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.55, alpha=0.8)
+        draw_study1_overlays(axes[2], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
         axes[2].set_title("RMS |Ez| (TM 45 deg, snapped)")
         axes[2].set_xlabel(r"$x / \lambda_0$")
         axes[2].set_ylabel(r"$y / \lambda_0$")
@@ -449,8 +462,8 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
 
         im3 = axes[3].imshow(temp, origin="lower", extent=extent, cmap="inferno")
         if rho_n.min() < 0.5 < rho_n.max():
-            axes[3].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="cyan", linewidths=0.65, alpha=0.85)
-        draw_study1_overlays(axes[3], scale, show_pec_fill=False)
+            axes[3].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="cyan", linewidths=0.55, alpha=0.8)
+        draw_study1_overlays(axes[3], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
         axes[3].set_title("Temperature rise dT (TM 0 deg)")
         axes[3].set_xlabel(r"$x / \lambda_0$")
         axes[3].set_ylabel(r"$y / \lambda_0$")
@@ -470,8 +483,14 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             df = pd.read_csv(s11_fp)
             scat_cols = [c for c in df.columns if c.startswith("scat_")]
             pec_cols = [c for c in df.columns if c.startswith("pec_")]
-            labels = {"tm_0": "TM 0 deg", "tm_30": "TM 30 deg", "tm_45": "TM 45 deg", "te_0": "TE 0 deg"}
-            for cname in ["tm_0", "tm_30", "tm_45", "te_0"]:
+            labels = {
+                "tm_0": "TM 0 deg",
+                "tm_30": "TM 30 deg",
+                "tm_45": "TM 45 deg",
+                "te_0": "TE 0 deg",
+                "te_45": "TE 45 deg",
+            }
+            for cname in ["tm_0", "tm_30", "tm_45", "te_0", "te_45"]:
                 sub = df[df["case"] == cname].sort_values("step")
                 if sub.empty:
                     continue
@@ -491,15 +510,22 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             axes[0].set_ylabel(r"reflection loss $S_{11}$ (dB vs bare PEC)")
             axes[0].set_ylim(-32.0, 2.0)
             axes[0].set_title("Study 3: discrete-material spectral S11")
-            axes[0].legend(frameon=False, fontsize=8.5)
+            axes[0].legend(frameon=False, fontsize=8.0, ncol=2)
 
         if tol_fp.exists():
             tdf = pd.read_csv(tol_fp)
             tdf["abs_pct"] = tdf["absorption"] * 100.0
-            case_order = ["tm_0", "tm_30", "tm_45", "te_0"]
+            label_map = {
+                "tm_0": "TM 0 deg",
+                "tm_30": "TM 30 deg",
+                "tm_45": "TM 45 deg",
+                "te_0": "TE 0 deg",
+                "te_45": "TE 45 deg",
+            }
+            present = [c for c in ["tm_0", "tm_30", "tm_45", "te_0", "te_45"] if c in set(tdf["case"])]
             var_order = ["nominal", "eroded", "dilated", "mat_-10%", "mat_+10%"]
-            piv = tdf.pivot(index="case", columns="variant", values="abs_pct").reindex(index=case_order, columns=var_order)
-            piv.index = ["TM 0 deg", "TM 30 deg", "TM 45 deg", "TE 0 deg"]
+            piv = tdf.pivot(index="case", columns="variant", values="abs_pct").reindex(index=present, columns=var_order)
+            piv.index = [label_map[c] for c in present]
             piv.plot(kind="bar", ax=axes[1], width=0.78)
             axes[1].set_ylim(0.0, 118.0)
             axes[1].set_ylabel("broadband absorption (%)")
