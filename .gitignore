@@ -1,0 +1,9 @@
+build/
+outputs/
+*.vti
+*.vts
+*.pvd
+*.exg
+__pycache__/
+*.pyc
+.DS_Store
