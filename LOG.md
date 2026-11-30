@@ -317,3 +317,46 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 ### Open observations / items for next iteration (v7)
 1. **Mach 3+ (`> 350 C`) all-ceramic outer skin:** Replacing `Quartz_Polyimide` (`300 C`) with a sintered ceramic radome skin (e.g. `Porous_Si3N4`, `T_max = 1400 C`) removes even the `370 C` outer-skin ceiling.
 2. **`TM 45 deg` tradeoff with void-free core:** Solid `Porous_SiO2_Core` (`eps_r = 1.45`) + `Quartz_Polyimide` (`eps_r = 2.3`) adds front s-pol Fresnel reflection at `45 deg` (`59.3%` vs `71.8%` in air-cavity `v5`); grading Layer 0 with a lower-index outer ceramic aerogel/quartz-cloth (`eps_r ~ 1.6-1.8`) or moving to a 5-ply / 3D Bloch unit cell can recover oblique `TM 45 deg` absorption without reintroducing sealed air pockets.
+
+
+---
+
+## 2026-11-30 — Entry 8: v7 multi-octave 5-ply all-ceramic broadband stack & high-amplitude HPM audit
+
+### Motivation (fixing v6's 300 C polymer cap & extending to >3:1 frequency band)
+- In `v6`, `Quartz_Polyimide` (`T_max = 300 C`) reached its service ceiling above `T_rec = 310 C` (`+42.4 C` violation at `370 C`), and single-carrier excitation (`kPulseWidth = 0.045`) allowed reflection to rise below `0.70 f0`.
+- `v7` expands the coating to a 5-ply (`0.30 L ~ 1.95 lambda_0`) void-free ceramic/hybrid cascade optimized under a flat **dual-carrier multi-octave broadband pulse (`0.48-1.55 f0`, >3.2:1 frequency span — e.g., simultaneous C/X/Ku band)** at **Mach 3.2 (`T_rec = 420 C, T_back = 210 C`)**, plus a `0.25x-9x` high-power radar amplitude stress audit.
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- Added configurable coating depth (`--coat-min`, `--coat-max`, used `0.34..0.64` = `0.30 L`, `5` fixed-thickness plies of `0.06 L` each), `--broadband` dual-carrier excitation (`f_lo = 4.55, f_hi = 8.45`), and `--cost-weight` (kept light at `0.015` as a dimensionless processing-complexity placeholder — zero invented dollar prices).
+- Upgraded the void-free catalog (`Porous_SiO2_Core` solid matrix `eps_r = 1.45, T_max = 950 C, CTE = 0.55 ppm/K`) to **5 materials** with textbook-grounded thermal/CTE properties:
+  - `Porous_Si3N4`: `eps_r=1.95, sig=0.25, kap=1.6e-3, mass=1.25, T_max=1200 C, CTE=3.2 ppm/K`
+  - `Quartz_Polyimide`: `eps_r=2.30, sig=0.30, kap=9.0e-4, mass=1.10, T_max=300 C, CTE=6.5 ppm/K`
+  - `SiC_f_SiO2`: `eps_r=3.60, sig=7.50, kap=2.8e-3, mass=1.85, T_max=1150 C, CTE=2.8 ppm/K`
+  - `SiC_CMC`: `eps_r=5.80, sig=16.0, kap=5.0e-3, mass=2.50, T_max=1350 C, CTE=4.2 ppm/K`
+  - `NiZn_Ferrite`: `eps_r=7.50, sig=2.50, mu=3.2, sigm=20.0, kap=1.2e-3, mass=4.20, T_max=210 C, T_C=200 C, CTE=8.5 ppm/K`
+- Extended thermal sweep (`study3_thermal_sweep.csv`) to `25-450 C` and added **high-amplitude radar stress audit** (`study3_amplitude_audit.csv` -> `06_study3_amplitude_audit.png`) testing `amp = 0.5x, 1.0x, 2.0x, 3.0x` (`0.25x-9x` incident power density) on both `v7` hot (`420 C`) and `ferrite_control` near `T_C` (`180 C`); saved versioned plots to `graphs/v7_broadband_allceramic/` (`v1`–`v6` untouched).
+
+### Local run results (`--study 3 --nx 96 --ny 160 --tiles 16 --layers 5 --coat-min 0.34 --coat-max 0.64 --r-min 1.6 --skin-cells 2 --broadband --steps 480 --seg 16 --epochs 60 --t-rec 420 --t-back 210 --mass-limit 1.60 --cost-weight 0.015`, CUDA/f64)
+- Build: zero errors, zero warnings. Runtime: ~6 min 10 s.
+- Resource telemetry: `VRAM: exigence=141.9 MiB, jit_peak=59.2 MiB`, `RAM: rss=286.2 MiB`, `IO: written=36.79 MiB`.
+- Emergent 5-ply all-ceramic void-free broadband cascade (unbiased 20% uniform init, `disc = 0.0023`, `grayness = 0.0236` — crispest binary design yet, `open_edges = 0`):
+  - Layer 0 (`0.34-0.40`, front fairing): `Porous_Si3N4` (`p = 0.9979`, fill `40.0%` = `2`-cell solid fairing over solid `Porous_SiO2_Core`, peak `391.8 C < 1200 C`).
+  - Layer 1 (`0.40-0.46`, matching spacer): `100%` solid `Porous_SiO2_Core` (fill `0.00%` active, peak `341.6 C < 950 C`).
+  - Layer 2 (`0.46-0.52`, transition cones): `SiC_f_SiO2` (`p = 0.9988`, fill `34.6%`, peak `277.6 C < 1150 C`) — rounded symmetric intermediate ceramic cones embedded in `SiO2` core.
+  - Layer 3 (`0.52-0.58`, absorber): `SiC_CMC` (`p = 1.0000`, fill `91.2%`, peak `255.3 C < 1350 C`).
+  - Layer 4 (`0.58-0.64`, PEC-bonded): `SiC_CMC` (`p = 1.0000`, fill `100.0%`, peak `243.9 C < 1350 C`) — full-contact high-`kappa` ceramic base draining heat into the `210 C` metal spar.
+  - Both `Quartz_Polyimide` (`300 C`) and `NiZn_Ferrite` (`200/210 C`) were completely eliminated (`p < 1e-8`).
+- Broadband convergence & 25-case Mach 3.2 audit (`study3_tolerance_audit.csv`, `study3_s11_probes.csv`, `0.50-1.50 f0` 3:1 band):
+  - Loss dropped monotonically `3.7515 -> 0.3678`, `vol_frac = 0.5196`, `areal_mass = 1.378` (well under `1.60` cap including solid core), `viol = 0.0 C` all the way from `25 C` to `450 C`!
+  - `TM 0 deg`: `89.0%` hot & `89.0%` cool (`0.00%` thermal drift; `S11` min `-18.56 dB`, `64.3%` of the 3:1 band `<= -10 dB`, staying `-6.6` to `-18.6 dB` from `0.48 f0` to `1.60 f0`).
+  - `TM 30 deg`: `83.7%` nominal (`87.1%` eroded; `S11` min `-11.04 dB`, `-6.0` to `-11.0 dB` across full 3:1 band).
+  - `TM 45 deg`: `52.8%` nominal, jumping to **`66.0%` on `eroded` (`1`-cell `Si3N4` skin = `0.068 lambda_0`)**!
+  - `TE 0 deg`: `86.7%` (up `+6.9 pts` vs `v6`; `S11` min **`-23.65 dB`**, `54.8%` of 3:1 band `<= -10 dB`).
+  - `TE 45 deg`: `86.3%` (`S11` min `-12.14 dB`, `50.0%` of 3:1 band `<= -10 dB`).
+- High-amplitude HPM radar stress audit (`0.25x -> 9.0x` power, `study3_amplitude_audit.csv`):
+  - `v7` all-ceramic at Mach 3.2 (`420 C`): exact linear absorption (`88.98%` / `52.82%` to 6 digits), quadratic Joule heating (`7.3 -> 29.1 -> 116.3 -> 261.7 C`, peak `485.9 C`), **`0.0 C` thermal violation even at `9x` radar power**!
+  - `ferrite_control` near `T_C` (`180 C`): nonlinear self-demagnetization above `4x` power — radar heating (`+128.7 -> +165.4 C`) punched `NiZn_Ferrite` straight through `200 C` (`252.9 -> 282.1 C`, **`+72.1 C` thermal failure**), degrading `abs_tm0` (`89.7% -> 85.7%`), `abs_tm45` (`33.3% -> 27.1%`), and raising peak internal `|E|` by `+15%` (`4.24` vs `3.68`).
+
+### Key takeaway feeding directly into v8
+- `eroded` (`1`-cell `Porous_Si3N4` front skin, `0.068 lambda_0`) outperformed `nominal` (`2` cells, `0.135 lambda_0`) across almost every angle (`TM 0: 90.2%`, `TM 30: 87.1%`, `TM 45: 66.0%` [+13.2 pts!], `TE 45: 87.4%`) because the thicker `2`-cell `eps_r = 1.95` slab over `eps_r = 1.45` core created an extra front step-reflection at `TM 45 deg`. Using a `1`-cell ceramic outer skin (`--skin-cells 1`) AND explicitly training against directional **front-surface air-friction ablation** and **dynamic weather contamination (rainwater, seawater, dust, wet mud/soot)** is the exact target for `v8`.

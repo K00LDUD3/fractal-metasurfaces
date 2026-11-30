@@ -24,6 +24,10 @@ void print_usage(const char *argv0) {
         << "  --t-rec <double>       Hot high-speed aero recovery temperature in deg C (default: 310)\n"
         << "  --t-back <double>      Hot soaked metal PEC spar temperature in deg C (default: 160)\n"
         << "  --h-aero <double>      Front convective aero heat-transfer coeff (default: 0.025)\n"
+        << "  --coat-min <double>    Study 3 coating front x/L (default: 0.36)\n"
+        << "  --coat-max <double>    Study 3 PEC backplate x/L (default: 0.60)\n"
+        << "  --broadband            Study 3 dual-carrier multi-octave pulse (0.50-1.55 f0 flat spectrum)\n"
+        << "  --cost-weight <double> Study 3 relative complexity weight (default: 0.025; 0 to ignore)\n"
         << "  --vol-max <double>     Window solid fill ceiling for Studies 1 & 3 (default: 0.50)\n"
         << "  --epochs <int>         Optimization epochs per study (default: 60)\n"
         << "  --steps <int>          Coupled EM-thermal steps per rollout (default: 420)\n"
@@ -136,6 +140,14 @@ int main(int argc, char **argv) {
             cfg.t_back_hot = std::stod(require_value(i, arg));
         } else if (arg == "--h-aero") {
             cfg.h_aero_conv = std::stod(require_value(i, arg));
+        } else if (arg == "--coat-min") {
+            cfg.coat_min_x = std::stod(require_value(i, arg));
+        } else if (arg == "--coat-max") {
+            cfg.coat_max_x = std::stod(require_value(i, arg));
+        } else if (arg == "--broadband") {
+            cfg.broadband_pulse = true;
+        } else if (arg == "--cost-weight") {
+            cfg.cost_weight = std::stod(require_value(i, arg));
         } else if (arg == "--vol-max") {
             cfg.vol_max_window = std::stod(require_value(i, arg));
         } else if (arg == "--epochs") {

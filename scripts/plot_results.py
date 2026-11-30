@@ -22,16 +22,17 @@ def reshape_grid(df: pd.DataFrame, col: str):
     return xs, ys, z
 
 
-def draw_study1_overlays(ax, scale: float, show_pec_fill: bool = True, y_max: float = 1.0, show_seams: bool = True) -> None:
+def draw_study1_overlays(ax, scale: float, show_pec_fill: bool = True, y_max: float = 1.0,
+                         show_seams: bool = True, pec_x: float = 0.60) -> None:
     """Draw source sheet, rx monitor, periodic tile seams, and metal PEC backplate."""
     if show_pec_fill:
         ax.add_patch(
             patches.Rectangle(
-                (0.60 * scale, 0.0), 0.40 * scale, y_max * scale,
+                (pec_x * scale, 0.0), (1.0 - pec_x) * scale, y_max * scale,
                 facecolor="#9ca3af", alpha=0.28, edgecolor="none", hatch="///"
             )
         )
-    ax.axvline(0.60 * scale, color="#e5e7eb" if not show_pec_fill else "#374151",
+    ax.axvline(pec_x * scale, color="#e5e7eb" if not show_pec_fill else "#374151",
                linewidth=1.3, linestyle="-", label="PEC backplate")
     ax.axvline(0.20 * scale, color="#38bdf8", linewidth=1.0, linestyle="--", alpha=0.85)
     rx_h = max(0.72, y_max - 0.28)
@@ -344,6 +345,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
     tol_fp = s3 / "study3_tolerance_audit.csv"
     hist_fp = s3 / "study3_layer_history.csv"
     sweep_fp = s3 / "study3_thermal_sweep.csv"
+    amp_fp = s3 / "study3_amplitude_audit.csv"
 
     if conv_fp.exists():
         df = pd.read_csv(conv_fp)
@@ -426,10 +428,22 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         extent = [xs_w[0], xs_w[-1], ys_w[0], ys_w[-1]]
         wide_ap = y_max > 1.2
         has_core = float(mat_id.min()) < -1.5
+        has_5mat = float(mat_id.max()) > 4.5
         is_degc = float(temp.max()) > 10.0
+        coat_min = 0.36
+        coat_max = 0.60
+        if lay_fp.exists():
+            ldf = pd.read_csv(lay_fp)
+            coat_min = float(ldf["x_min"].min())
+            coat_max = float(ldf["x_max"].max())
 
-        if has_core:
-            # -2=Air, -1=Porous_SiO2_Core (solid!), 0=Quartz-PI, 1=Carbon-BMI, 2=SiC-CMC, 3=NiZn-Ferrite, 4=PEC
+        if has_5mat:
+            # -2=Air, -1=SiO2 Core, 0=Porous_Si3N4, 1=Quartz-PI, 2=SiCf-SiO2, 3=SiC-CMC, 4=NiZn-Fer, 5=PEC
+            mat_cmap = ListedColormap(["#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#eab308", "#ea580c", "#581c87", "#cbd5e1"])
+            mat_norm = BoundaryNorm([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5], mat_cmap.N)
+            cbar_ticks = [-2, -1, 0, 1, 2, 3, 4, 5]
+            cbar_labels = ["Air", "SiO2 Core", "Si3N4", "Quartz-PI", "SiCf-SiO2", "SiC-CMC", "NiZn-Fer", "PEC"]
+        elif has_core:
             mat_cmap = ListedColormap(["#f8fafc", "#fef3c7", "#93c5fd", "#475569", "#ea580c", "#581c87", "#cbd5e1"])
             mat_norm = BoundaryNorm([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5], mat_cmap.N)
             cbar_ticks = [-2, -1, 0, 1, 2, 3, 4]
@@ -447,14 +461,14 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             axes[0].contour(xs_w, ys_w, rho_e, levels=[0.5], colors="#0284c7", linewidths=0.85)
         if rho_d.min() < 0.5 < rho_d.max():
             axes[0].contour(xs_w, ys_w, rho_d, levels=[0.5], colors="#dc2626", linewidths=0.85, linestyles="--")
-        draw_study1_overlays(axes[0], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
+        draw_study1_overlays(axes[0], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap, pec_x=coat_max)
         if lay_fp.exists():
             ldf = pd.read_csv(lay_fp)
             for _, row in ldf.iterrows():
                 axes[0].axvline(float(row["x_min"]) * scale, color="#0f172a", linewidth=0.75, linestyle="--", alpha=0.6)
         if wide_ap:
             y_mid = 0.5 * y_max
-            axes[0].set_xlim(0.32 * scale, 0.65 * scale)
+            axes[0].set_xlim((coat_min - 0.04) * scale, (coat_max + 0.05) * scale)
             axes[0].set_ylim((y_mid - 0.16) * scale, (y_mid + 0.16) * scale)
             axes[0].set_title("Void-free unit-cell zoom" if has_core else "Unit-cell zoom: materials + contours")
         else:
@@ -462,12 +476,12 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         axes[0].set_xlabel(r"$x / \lambda_0$")
         axes[0].set_ylabel(r"$y / \lambda_0$")
         cbar0 = fig.colorbar(im0, ax=axes[0], fraction=0.046, ticks=cbar_ticks)
-        cbar0.ax.set_yticklabels(cbar_labels, fontsize=7.8)
+        cbar0.ax.set_yticklabels(cbar_labels, fontsize=7.6)
 
         im1 = axes[1].imshow(ez0, origin="lower", extent=extent, cmap="magma")
         if rho_n.min() < 0.5 < rho_n.max():
             axes[1].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.55, alpha=0.8)
-        draw_study1_overlays(axes[1], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
+        draw_study1_overlays(axes[1], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap, pec_x=coat_max)
         axes[1].set_title("RMS |Ez| (TM 0 deg, hot)" if is_degc else "RMS |Ez| (TM 0 deg, snapped)")
         axes[1].set_xlabel(r"$x / \lambda_0$")
         axes[1].set_ylabel(r"$y / \lambda_0$")
@@ -476,7 +490,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         im2 = axes[2].imshow(ez45, origin="lower", extent=extent, cmap="magma")
         if rho_n.min() < 0.5 < rho_n.max():
             axes[2].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.55, alpha=0.8)
-        draw_study1_overlays(axes[2], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
+        draw_study1_overlays(axes[2], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap, pec_x=coat_max)
         axes[2].set_title("RMS |Ez| (TM 45 deg, hot)" if is_degc else "RMS |Ez| (TM 45 deg, snapped)")
         axes[2].set_xlabel(r"$x / \lambda_0$")
         axes[2].set_ylabel(r"$y / \lambda_0$")
@@ -485,7 +499,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         im3 = axes[3].imshow(temp, origin="lower", extent=extent, cmap="inferno")
         if rho_n.min() < 0.5 < rho_n.max():
             axes[3].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="cyan", linewidths=0.55, alpha=0.8)
-        draw_study1_overlays(axes[3], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
+        draw_study1_overlays(axes[3], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap, pec_x=coat_max)
         axes[3].set_title("Physical temp T (deg C, hot)" if is_degc else "Temperature rise dT (TM 0 deg)")
         axes[3].set_xlabel(r"$x / \lambda_0$")
         axes[3].set_ylabel(r"$y / \lambda_0$")
@@ -562,10 +576,18 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
     if hist_fp.exists():
         hdf = pd.read_csv(hist_fp)
         layers = sorted(hdf["layer"].unique())
-        fig, axes = plt.subplots(1, len(layers), figsize=(3.4 * len(layers), 3.6), constrained_layout=True, sharey=True)
+        fig, axes = plt.subplots(1, len(layers), figsize=(3.2 * len(layers), 3.6), constrained_layout=True, sharey=True)
         if len(layers) == 1:
             axes = [axes]
-        if "p_quartz" in hdf.columns:
+        if "p_si3n4" in hdf.columns:
+            cols = [
+                ("p_si3n4", "Porous_Si3N4 (1200C)", "#0ea5e9"),
+                ("p_quartz", "Quartz_PI (300C)", "#60a5fa"),
+                ("p_sicf", "SiCf_SiO2 (1150C)", "#eab308"),
+                ("p_sic", "SiC_CMC (1350C)", "#ea580c"),
+                ("p_ferrite", "NiZn_Ferrite (Tc=200C)", "#6b21a8"),
+            ]
+        elif "p_quartz" in hdf.columns:
             cols = [
                 ("p_quartz", "Quartz_Polyimide (300C)", "#3b82f6"),
                 ("p_carbon", "Carbon_BMI (230C)", "#475569"),
@@ -589,25 +611,25 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             ax.set_xlabel("epoch")
             ax.set_ylim(-0.02, 1.05)
         axes[0].set_ylabel("material probability")
-        axes[-1].legend(frameon=False, fontsize=7.8, loc="center right")
+        axes[-1].legend(frameon=False, fontsize=7.4, loc="center right")
         fig.suptitle("Study 3: per-layer material selection trajectory (staged annealing)", fontsize=10.5)
         fig.savefig(out_dir / "04_study3_layer_evolution.png", dpi=180)
         plt.close(fig)
 
     if sweep_fp.exists():
         sdf = pd.read_csv(sweep_fp)
-        opt = sdf[sdf["design"] == "v6_optimized"].sort_values("t_rec_c")
+        opt_key = "optimized" if "optimized" in set(sdf["design"]) else "v6_optimized"
+        opt = sdf[sdf["design"] == opt_key].sort_values("t_rec_c")
         ctrl = sdf[sdf["design"] == "ferrite_control"].sort_values("t_rec_c")
 
         fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.6), constrained_layout=True)
 
         ax = axes[0]
-        ax.plot(opt["t_rec_c"], opt["abs_tm0"] * 100.0, marker="o", linewidth=2.0, color="#2563eb", label="v6 optimized (TM 0 deg)")
-        ax.plot(opt["t_rec_c"], opt["abs_tm45"] * 100.0, marker="s", linestyle="--", linewidth=1.8, color="#0ea5e9", label="v6 optimized (TM 45 deg)")
+        ax.plot(opt["t_rec_c"], opt["abs_tm0"] * 100.0, marker="o", linewidth=2.0, color="#2563eb", label="optimized (TM 0 deg)")
+        ax.plot(opt["t_rec_c"], opt["abs_tm45"] * 100.0, marker="s", linestyle="--", linewidth=1.8, color="#0ea5e9", label="optimized (TM 45 deg)")
         ax.plot(ctrl["t_rec_c"], ctrl["abs_tm0"] * 100.0, marker="^", linewidth=2.0, color="#7e22ce", label="ferrite control (TM 0 deg)")
         ax.plot(ctrl["t_rec_c"], ctrl["abs_tm45"] * 100.0, marker="v", linestyle="--", linewidth=1.8, color="#c026d3", label="ferrite control (TM 45 deg)")
         ax.axvline(200.0, color="#dc2626", linestyle=":", linewidth=1.3, label="NiZn Curie point (200 C)")
-        ax.axvline(310.0, color="#f97316", linestyle="-.", linewidth=1.2, alpha=0.8, label="Mach 2.5 design point (310 C)")
         ax.set_xlabel(r"aerodynamic skin recovery temp $T_{\mathrm{rec}}$ ($\degree$C)")
         ax.set_ylabel("broadband absorption (%)")
         ax.set_ylim(0.0, 105.0)
@@ -615,11 +637,11 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.legend(frameon=False, fontsize=8.0, loc="lower left")
 
         ax = axes[1]
-        ax.plot(opt["t_rec_c"], opt["max_viol_c"], marker="o", linewidth=2.0, color="#2563eb", label="v6 max T_max violation (deg C)")
+        ax.plot(opt["t_rec_c"], opt["max_viol_c"], marker="o", linewidth=2.0, color="#2563eb", label="optimized T_max violation (deg C)")
         ax.plot(ctrl["t_rec_c"], ctrl["max_viol_c"], marker="^", linewidth=2.0, color="#dc2626", label="ferrite control T_max violation (deg C)")
         ax2 = ax.twinx()
         l3, = ax2.plot(ctrl["t_rec_c"], ctrl["ferro_order_min"] * 100.0, marker="d", linestyle="--", color="#7e22ce",
-                       label="ferrite control magnetic order (%)")
+                       label="ferrite magnetic order (%)")
         ax2.set_ylabel("remaining ferrite magnetic order (%)")
         ax2.set_ylim(-5.0, 108.0)
         ax.set_xlabel(r"aerodynamic skin recovery temp $T_{\mathrm{rec}}$ ($\degree$C)")
@@ -629,6 +651,38 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.legend(h1 + [l3], lab1 + ["ferrite magnetic order (%)"], frameon=False, fontsize=8.0, loc="center left")
 
         fig.savefig(out_dir / "05_study3_curie_thermal_sweep.png", dpi=180)
+        plt.close(fig)
+
+    if amp_fp.exists():
+        adf = pd.read_csv(amp_fp)
+        opt = adf[adf["design"] == "optimized_hot"].sort_values("amp_scale")
+        fer = adf[adf["design"] == "ferrite_near_curie"].sort_values("amp_scale")
+
+        fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.5), constrained_layout=True)
+
+        ax = axes[0]
+        ax.plot(opt["power_scale"], opt["abs_tm0"] * 100.0, marker="o", linewidth=2.0, color="#2563eb", label="optimized (TM 0 deg, hot)")
+        ax.plot(opt["power_scale"], opt["abs_tm45"] * 100.0, marker="s", linestyle="--", linewidth=1.8, color="#0ea5e9", label="optimized (TM 45 deg, hot)")
+        ax.plot(fer["power_scale"], fer["abs_tm0"] * 100.0, marker="^", linewidth=2.0, color="#7e22ce", label="ferrite near Tc (TM 0 deg)")
+        ax.set_xlabel(r"incident radar power multiplier $(E/E_0)^2$")
+        ax.set_ylabel("broadband absorption (%)")
+        ax.set_ylim(0.0, 105.0)
+        ax.set_title("High-power radar amplitude sweep: linearity & stability")
+        ax.legend(frameon=False, fontsize=8.2, loc="lower right")
+
+        ax = axes[1]
+        ax.plot(opt["power_scale"], opt["peak_dt_em_c"], marker="o", linewidth=2.0, color="#ea580c", label="optimized EM heating dT_EM (deg C)")
+        ax.plot(fer["power_scale"], fer["peak_dt_em_c"], marker="^", linestyle="--", linewidth=2.0, color="#7e22ce", label="ferrite EM heating dT_EM (deg C)")
+        ax2 = ax.twinx()
+        l3, = ax2.plot(opt["power_scale"], opt["peak_e_field"], marker="d", linestyle=":", color="#0f766e", label="optimized peak |E| (norm.)")
+        ax.set_xlabel(r"incident radar power multiplier $(E/E_0)^2$")
+        ax.set_ylabel("transient radar self-heating dT_EM (deg C)")
+        ax2.set_ylabel("peak internal |E| (norm.)")
+        ax.set_title("Quadratic Joule heating & dielectric field stress")
+        h1, lab1 = ax.get_legend_handles_labels()
+        ax.legend(h1 + [l3], lab1 + ["optimized peak |E| (norm.)"], frameon=False, fontsize=8.0, loc="upper left")
+
+        fig.savefig(out_dir / "06_study3_amplitude_audit.png", dpi=180)
         plt.close(fig)
 
 
