@@ -38,6 +38,7 @@ struct RunConfig {
     double coat_min_x       = 0.36;  ///< Study 3: coating front face x/L (default 0.36; 0.34 for 5-ply broadband)
     double coat_max_x       = 0.60;  ///< Study 3: PEC backplate x/L (default 0.60; 0.64 for 5-ply broadband)
     bool broadband_pulse    = false; ///< Study 3: dual-carrier multi-octave pulse (0.50-1.55 f0 flat spectrum)
+    bool weather_ablation   = false; ///< Study 3: train against front-face ablation + rainwater surface film
     double cost_weight      = 0.025; ///< Study 3: relative cost-complexity tie-breaker (0 to ignore cost)
     size_t epochs           = 60;
     size_t steps            = 420;
@@ -631,7 +632,9 @@ template <ex::FieldBackend B>
     const CoupledFieldIds &ids,
     const CoupledMaterialParams &mat,
     const typename B::Float *non_pec_v = nullptr,
-    const typename B::Float *non_pec_cc = nullptr) {
+    const typename B::Float *non_pec_cc = nullptr,
+    const typename B::Float *surf_eps_add = nullptr,
+    const typename B::Float *surf_sig_add = nullptr) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
     using Vec2   = typename B::Vec2;
@@ -655,7 +658,7 @@ template <ex::FieldBackend B>
     Float sm_s_eff = sigm_solid_cc * curie_m;
 
     // Void-free dual-phase composite inside coating (Porous_SiO2_Core at rho=0 -> active material at rho=1);
-    // free-space air outside coating (coat_win_cc == 0).
+    // free-space air outside coating (coat_win_cc == 0), plus optional weather/fouling surface film.
     const Scalar q_eps = static_cast<Scalar>(mat.ramp_q_eps);
     const Scalar q_sig = static_cast<Scalar>(mat.ramp_q_sig);
     const Scalar q_kap = static_cast<Scalar>(mat.ramp_q_kap);
@@ -668,6 +671,10 @@ template <ex::FieldBackend B>
 
     Float eps_cc  = eps_base + w_eps * (eps_solid_cc - eps_base);
     Float sige_cc = w_sig * sige_solid_cc;
+    if (surf_eps_add != nullptr)
+        eps_cc = eps_cc + (*surf_eps_add);
+    if (surf_sig_add != nullptr)
+        sige_cc = sige_cc + (*surf_sig_add);
     Float mu_cc   = Scalar(1) + w_eps * (mu_s_eff - Scalar(1));
     Float sigm_cc = w_sig * sm_s_eff;
     Float kap_cc  = kap_base + w_kap * (kap_solid_cc - kap_base);
@@ -739,7 +746,9 @@ template <ex::FieldBackend B>
     const CoupledMaterialParams &mat,
     const typename B::Float *non_pec_fx = nullptr,
     const typename B::Float *non_pec_fy = nullptr,
-    const typename B::Float *non_pec_cc = nullptr) {
+    const typename B::Float *non_pec_cc = nullptr,
+    const typename B::Float *surf_eps_add = nullptr,
+    const typename B::Float *surf_sig_add = nullptr) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
     using Vec2   = typename B::Vec2;
@@ -772,6 +781,10 @@ template <ex::FieldBackend B>
 
     Float eps_cc  = eps_base + w_eps * (eps_solid_cc - eps_base);
     Float sige_cc = w_sig * sige_solid_cc;
+    if (surf_eps_add != nullptr)
+        eps_cc = eps_cc + (*surf_eps_add);
+    if (surf_sig_add != nullptr)
+        sige_cc = sige_cc + (*surf_sig_add);
     Float mu_cc   = Scalar(1) + w_eps * (mu_s_eff - Scalar(1));
     Float sigm_cc = w_sig * sm_s_eff;
     Float kap_cc  = kap_base + w_kap * (kap_solid_cc - kap_base);
@@ -2290,7 +2303,7 @@ template <ex::FieldBackend B>
     Float aero_rhs_unit = front_robin_c; // Unit driving deltaT = 1 -> scales linearly for any (T_rec - T_back)
     dr::eval(aero_inner_fx, aero_inner_fy, front_bc_mask, front_robin_c, pin_bc_c, aero_rhs_unit);
 
-    // Aerodynamic flush outer fairing skin masks on tile grid (nominal = skin_cells, eroded = max(1, s-1), dilated = s+1)
+    // Aerodynamic flush outer fairing skin masks on tile grid (nominal = skin_cells, eroded = max(0, s-1), dilated = s+1)
     auto make_skin_mask = [&](double cells_thick) -> Float {
         if (!cfg.flush_outer_skin || cells_thick <= 0.0)
             return B::zeros(nx * ny_tile);
@@ -2299,10 +2312,45 @@ template <ex::FieldBackend B>
                           (tile_stag.cc_x() < Scalar(x_end)),
                           Float(Scalar(1)), Float(Scalar(0)));
     };
-    Float skin_ero_tile = make_skin_mask(std::max(1.0, cfg.skin_cells - 1.0));
+    Float skin_ero_tile = make_skin_mask(std::max(0.0, cfg.skin_cells - 1.0));
     Float skin_nom_tile = make_skin_mask(cfg.skin_cells);
     Float skin_dil_tile = make_skin_mask(cfg.skin_cells + 1.0);
     dr::eval(skin_ero_tile, skin_nom_tile, skin_dil_tile);
+
+    // Directional front-face ablation masks & 1-cell outer weather/fouling surface film mask (full grid)
+    auto make_ablated_coat_cc = [&](double cells_removed) -> Float {
+        const double x_start = coat_min_x + cells_removed * dx;
+        Float m = dr::select((cx >= Scalar(x_start)) & (cx < Scalar(coat_max_x)),
+                             Float(Scalar(1)), Float(Scalar(0)));
+        dr::eval(m);
+        return m;
+    };
+    Float abl1_coat_cc = make_ablated_coat_cc(1.0);
+    Float abl2_coat_cc = make_ablated_coat_cc(2.0);
+    Float abl3_coat_cc = make_ablated_coat_cc(3.0);
+
+    // Resolution-independent 1-cell surface boundary strip immediately in front of coat_min_x (rain/dust/soot/salt film)
+    Float surf_film_cc;
+    {
+        auto cxh = B::to_host(cx);
+        double max_air_x = -1e9;
+        for (size_t i = 0; i < cxh.size(); ++i) {
+            double xv = static_cast<double>(cxh[i]);
+            if (xv < coat_min_x)
+                max_air_x = std::max(max_air_x, xv);
+        }
+        std::vector<Scalar> sfh(cxh.size(), Scalar(0));
+        for (size_t i = 0; i < cxh.size(); ++i) {
+            if (std::abs(static_cast<double>(cxh[i]) - max_air_x) < 0.25 * dx)
+                sfh[i] = Scalar(1);
+        }
+        surf_film_cc = B::from_host(sfh);
+        dr::eval(surf_film_cc);
+    }
+    // Effective-medium 0.15 mm continuous freshwater rain film homogenized onto 1 surface cell
+    Float rain_eps_add = surf_film_cc * Scalar(4.2);
+    Float rain_sig_add = surf_film_cc * Scalar(3.8);
+    dr::eval(rain_eps_add, rain_sig_add);
 
     Float non_pec_v  = dr::select(vx < Scalar(coat_max_x), Float(Scalar(1)), Float(Scalar(0)));
     Float non_pec_cc = dr::select(cx < Scalar(coat_max_x), Float(Scalar(1)), Float(Scalar(0)));
@@ -2628,7 +2676,11 @@ template <ex::FieldBackend B>
                                   const Float &sigm_l_det,
                                   const Float &kap_l_det,
                                   const Float &taero_full_det,
-                                  const std::array<Float, kNumMats> &w_l_det) -> CaseEval {
+                                  const std::array<Float, kNumMats> &w_l_det,
+                                  const Float *coat_override = nullptr,
+                                  const Float *surf_eps = nullptr,
+                                  const Float *surf_sig = nullptr) -> CaseEval {
+        const Float &active_coat = (coat_override != nullptr) ? (*coat_override) : coat_win_cc;
         Float rho_leaf   = dr::detach(rho_full_det);
         Float eps_leaf   = dr::detach(eps_l_det);
         Float sige_leaf  = dr::detach(sige_l_det);
@@ -2661,13 +2713,13 @@ template <ex::FieldBackend B>
             Float src     = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt, cfg.broadband_pulse);
             return c.is_te
                        ? detail::step_coupled_te_magnetic_thermal<B>(
-                             ys, dt, stag, pml_cc, pml_fx, pml_fy, rho_leaf, coat_win_cc,
+                             ys, dt, stag, pml_cc, pml_fx, pml_fy, rho_leaf, active_coat,
                              eps_cc, sige_cc, mu_cc, sigm_cc, kap_cc, taero_leaf, src, te_ids, mat,
-                             &non_pec_fx, &non_pec_fy, &non_pec_cc)
+                             &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig)
                        : detail::step_coupled_tm_magnetic_thermal<B>(
-                             ys, dt, stag, pml_fx, pml_fy, pml_v, rho_leaf, coat_win_cc,
+                             ys, dt, stag, pml_fx, pml_fy, pml_v, rho_leaf, active_coat,
                              eps_cc, sige_cc, mu_cc, sigm_cc, kap_cc, taero_leaf, src, tm_ids, mat,
-                             &non_pec_v, &non_pec_cc);
+                             &non_pec_v, &non_pec_cc, surf_eps, surf_sig);
         };
         auto dt_fn = [&](const ex::SimulationState<B> &, Scalar) -> Scalar { return dt_s; };
 
@@ -2811,10 +2863,10 @@ template <ex::FieldBackend B>
             }
         }
 
-        // 2. Checkpointed physics adjoints across 9 dual-regime branches:
-        //    Hot Mach 2.5 nominal: TM 0, TM 30, TM 45, TE 0, TE 45
-        //    Cool subsonic cruise: TM 0 (ensures broadband performance across the full thermal envelope)
-        //    Hot fabrication tolerance: eroded TM 0, dilated TM 0, eroded TM 45
+        // 2. Checkpointed physics adjoints across 9 (or 11 with --weather-ablation) branches:
+        //    Hot nominal: TM 0, TM 30, TM 45, TE 0, TE 45 + Cool cruise: TM 0
+        //    Tolerance & operational robustness: eroded TM 0, dilated TM 0, eroded TM 45
+        //      + (optional) 2-cell front-ablated TM 0 (hot) + freshwater rain film TM 0 (cool)
         auto ev_tm0   = eval_case_and_grad(cases[0], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
         auto ev_tm30  = eval_case_and_grad(cases[1], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
         auto ev_tm45  = eval_case_and_grad(cases[2], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
@@ -2824,6 +2876,16 @@ template <ex::FieldBackend B>
         auto ev_ero   = eval_case_and_grad(cases[0], re_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
         auto ev_dil   = eval_case_and_grad(cases[0], rd_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
         auto ev_ero45 = eval_case_and_grad(cases[2], re_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
+
+        CaseEval ev_abl2 {}, ev_rain {};
+        Float rn_abl2_det = rn_full_det * abl2_coat_cc;
+        if (cfg.weather_ablation) {
+            dr::eval(rn_abl2_det);
+            ev_abl2 = eval_case_and_grad(cases[0], rn_abl2_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det,
+                                         taero_hot_det * abl2_coat_cc, w_l_det, &abl2_coat_cc);
+            ev_rain = eval_case_and_grad(cases[0], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det,
+                                         taero_cool_det, w_l_det, nullptr, &rain_eps_add, &rain_sig_add);
+        }
 
         const double alpha = cfg.robust_alpha;
         const std::array<double, 6> ang_l { ev_tm0.loss, ev_tm30.loss, ev_tm45.loss, ev_te0.loss, ev_te45.loss, ev_cool.loss };
@@ -2836,18 +2898,22 @@ template <ex::FieldBackend B>
         }
         const double L_ang = m_ang + std::log(s_ang / 6.0) / alpha;
 
-        const std::array<double, 4> rob_l { ev_ero.loss, ev_tm0.loss, ev_dil.loss, ev_ero45.loss };
+        std::vector<double> rob_l { ev_ero.loss, ev_tm0.loss, ev_dil.loss, ev_ero45.loss };
+        if (cfg.weather_ablation) {
+            rob_l.push_back(ev_abl2.loss);
+            rob_l.push_back(ev_rain.loss);
+        }
         const double m_rob = *std::max_element(rob_l.begin(), rob_l.end());
-        std::array<double, 4> w_rob {};
+        std::vector<double> w_rob(rob_l.size(), 0.0);
         double s_rob = 0.0;
-        for (size_t k = 0; k < 4; ++k) {
+        for (size_t k = 0; k < rob_l.size(); ++k) {
             w_rob[k] = std::exp(alpha * (rob_l[k] - m_rob));
             s_rob += w_rob[k];
         }
-        const double L_rob = m_rob + std::log(s_rob / 4.0) / alpha;
+        const double L_rob = m_rob + std::log(s_rob / static_cast<double>(rob_l.size())) / alpha;
 
-        const double w_a_tot = 0.65;
-        const double w_r_tot = 0.35;
+        const double w_a_tot = 0.62;
+        const double w_r_tot = 0.38;
         const double L_phys  = w_a_tot * L_ang + w_r_tot * L_rob;
 
         const Scalar c_tm0   = static_cast<Scalar>(w_a_tot * (w_ang[0] / s_ang) + w_r_tot * (w_rob[1] / s_rob));
@@ -2859,22 +2925,34 @@ template <ex::FieldBackend B>
         const Scalar c_ero   = static_cast<Scalar>(w_r_tot * (w_rob[0] / s_rob));
         const Scalar c_dil   = static_cast<Scalar>(w_r_tot * (w_rob[2] / s_rob));
         const Scalar c_ero45 = static_cast<Scalar>(w_r_tot * (w_rob[3] / s_rob));
+        const Scalar c_abl2  = cfg.weather_ablation ? static_cast<Scalar>(w_r_tot * (w_rob[4] / s_rob)) : Scalar(0);
+        const Scalar c_rain  = cfg.weather_ablation ? static_cast<Scalar>(w_r_tot * (w_rob[5] / s_rob)) : Scalar(0);
 
-        const std::array<const CaseEval *, 9> all_ev {
+        std::vector<const CaseEval *> all_ev {
             &ev_tm0, &ev_tm30, &ev_tm45, &ev_te0, &ev_te45, &ev_cool, &ev_ero, &ev_dil, &ev_ero45
         };
-        const std::array<Scalar, 9> all_c {
+        std::vector<Scalar> all_c {
             c_tm0, c_tm30, c_tm45, c_te0, c_te45, c_cool, c_ero, c_dil, c_ero45
         };
-        const std::array<double, 9> all_dt_drive {
+        std::vector<double> all_dt_drive {
             t_rec_hot - t_back_hot, t_rec_hot - t_back_hot, t_rec_hot - t_back_hot,
             t_rec_hot - t_back_hot, t_rec_hot - t_back_hot, t_rec_cool - t_back_cool,
             t_rec_hot - t_back_hot, t_rec_hot - t_back_hot, t_rec_hot - t_back_hot
         };
+        if (cfg.weather_ablation) {
+            all_ev.push_back(&ev_abl2);       all_ev.push_back(&ev_rain);
+            all_c.push_back(c_abl2);          all_c.push_back(c_rain);
+            all_dt_drive.push_back(t_rec_hot - t_back_hot);
+            all_dt_drive.push_back(t_rec_cool - t_back_cool);
+        }
 
         Float g_nom_full = c_tm0 * ev_tm0.grad_rho_full + c_tm30 * ev_tm30.grad_rho_full +
                            c_tm45 * ev_tm45.grad_rho_full + c_te0 * ev_te0.grad_rho_full +
                            c_te45 * ev_te45.grad_rho_full + c_cool * ev_cool.grad_rho_full;
+        if (cfg.weather_ablation) {
+            g_nom_full = g_nom_full + c_abl2 * (ev_abl2.grad_rho_full * abl2_coat_cc) +
+                         c_rain * ev_rain.grad_rho_full;
+        }
         Float g_ero_full = c_ero * ev_ero.grad_rho_full + c_ero45 * ev_ero45.grad_rho_full;
         Float g_dil_full = c_dil * ev_dil.grad_rho_full;
 
@@ -2884,7 +2962,7 @@ template <ex::FieldBackend B>
         Float g_sigm_l = B::zeros(n_layers);
         Float g_kap_l  = B::zeros(n_layers);
         Float g_u1_full = B::zeros(n_cells);
-        for (size_t b = 0; b < 9; ++b) {
+        for (size_t b = 0; b < all_ev.size(); ++b) {
             g_eps_l   = g_eps_l   + all_c[b] * all_ev[b]->grad_eps_l;
             g_sige_l  = g_sige_l  + all_c[b] * all_ev[b]->grad_sige_l;
             g_mu_l    = g_mu_l    + all_c[b] * all_ev[b]->grad_mu_l;
@@ -2960,9 +3038,11 @@ template <ex::FieldBackend B>
 
         // Exact explicit d(L_th)/d(w_l) holding detached (rho, T_phys) fixed (avoids double-counting FDTD grads)
         Float th_w_surr = B::zeros(1);
-        for (size_t b = 0; b < 9; ++b) {
-            const Float &rho_b = (b == 6 || b == 8) ? re_full_det : ((b == 7) ? rd_full_det : rn_full_det);
-            const Float &ta_b  = (b == 5) ? taero_cool_det : taero_hot_det;
+        for (size_t b = 0; b < all_ev.size(); ++b) {
+            const Float &rho_b = (b == 6 || b == 8) ? re_full_det
+                                                    : ((b == 7) ? rd_full_det
+                                                                : ((b == 9) ? rn_abl2_det : rn_full_det));
+            const Float &ta_b  = (b == 5 || b == 10) ? taero_cool_det : taero_hot_det;
             th_w_surr = th_w_surr + all_c[b] *
                         eval_thermal_violation_loss(rho_b, ta_b + all_ev[b]->t_em_final, w_l_att);
         }
@@ -3155,8 +3235,12 @@ template <ex::FieldBackend B>
                                  ex::SimulationState<B> *out_final,
                                  Float *out_rms,
                                  double amp_scale = 1.0,
-                                 double *out_peak_e = nullptr) -> std::pair<double, double> {
+                                 double *out_peak_e = nullptr,
+                                 const Float *coat_override = nullptr,
+                                 const Float *surf_eps = nullptr,
+                                 const Float *surf_sig = nullptr) -> std::pair<double, double> {
         dr::suspend_grad<Float> no_grad;
+        const Float &active_coat = (coat_override != nullptr) ? (*coat_override) : coat_win_cc;
         const auto &ids_c = c.is_te ? te_ids : tm_ids;
         const auto &rx_id = c.is_te ? rx_idx_te : rx_idx_tm;
         const Scalar rx_n = c.is_te ? rx_norm_te : rx_norm_tm;
@@ -3195,13 +3279,13 @@ template <ex::FieldBackend B>
                                                           cfg.broadband_pulse, amp_scale);
             y = c.is_te
                     ? detail::step_coupled_te_magnetic_thermal<B>(
-                          y, dt_s, stag, pml_cc, pml_fx, pml_fy, rho_eval, coat_win_cc,
+                          y, dt_s, stag, pml_cc, pml_fx, pml_fy, rho_eval, active_coat,
                           eps_eval, sige_eval, mu_eval, sigm_eval, kap_eval, taero_eval, src, te_ids, mat,
-                          &non_pec_fx, &non_pec_fy, &non_pec_cc)
+                          &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig)
                     : detail::step_coupled_tm_magnetic_thermal<B>(
-                          y, dt_s, stag, pml_fx, pml_fy, pml_v, rho_eval, coat_win_cc,
+                          y, dt_s, stag, pml_fx, pml_fy, pml_v, rho_eval, active_coat,
                           eps_eval, sige_eval, mu_eval, sigm_eval, kap_eval, taero_eval, src, tm_ids, mat,
-                          &non_pec_v, &non_pec_cc);
+                          &non_pec_v, &non_pec_cc, surf_eps, surf_sig);
             y.eval();
             if (out_peak_e != nullptr) {
                 Float em = dr::max(dr::abs(y.field(ids_c.f0)) * coat_win_cc);
@@ -3490,6 +3574,44 @@ template <ex::FieldBackend B>
         eval_amp("optimized_hot",      layer_winner, eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc, u1_tile_snap, t_rec_hot, t_back_hot);
         eval_amp("ferrite_near_curie", ctrl_layers,  ce_cc,       cs_cc,       cm_cc,      csm_cc,     ck_cc,       u1_ctrl,      180.0,     100.0);
         amp_csv.close();
+
+        // 8. Directional Air-Friction Ablation & Dynamic Weather Fouling Audit (8 states x 5 angles/pols = 40 tests)
+        std::ofstream wa_csv(study_dir / "study3_weather_ablation_audit.csv", std::ios::trunc);
+        EXIGENCE_CHECK(wa_csv.is_open(), "Failed to open study3_weather_ablation_audit.csv");
+        wa_csv << "scenario,category,param,case,absorption,peak_temp_c\n" << std::setprecision(6);
+
+        Float ta_cool_f = build_t_aero_full(u1_tile_snap, 25.0, 25.0);
+        dr::eval(ta_cool_f);
+
+        auto run_wa = [&](const std::string &scen, const std::string &cat, double param,
+                          const Float &rho_m, const Float &coat_m, const Float &ta_m,
+                          double d_eps, double d_sig) {
+            Float se = surf_film_cc * static_cast<Scalar>(d_eps);
+            Float ss = surf_film_cc * static_cast<Scalar>(d_sig);
+            const bool has_film = (d_eps > 0.0 || d_sig > 0.0);
+            if (has_film)
+                dr::eval(se, ss);
+            for (size_t ci = 0; ci < cases.size(); ++ci) {
+                auto [ab, tp] = run_eval_detached(
+                    cases[ci], rho_m, eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc, ta_m,
+                    nullptr, nullptr, nullptr, nullptr, 1.0, nullptr, &coat_m,
+                    has_film ? &se : nullptr, has_film ? &ss : nullptr);
+                wa_csv << scen << "," << cat << "," << param << "," << cases[ci].name << ","
+                       << ab << "," << tp << "\n";
+            }
+        };
+
+        // Progressive front-face air-friction ablation (0 -> 3 cells = 0 -> 0.203 lambda_0)
+        run_wa("clean",          "ablation", 0.0, rn_f,                coat_win_cc,  taero_hot_f,                 0.0, 0.0);
+        run_wa("abl_1cell",      "ablation", 1.0, rn_f * abl1_coat_cc, abl1_coat_cc, taero_hot_f * abl1_coat_cc,  0.0, 0.0);
+        run_wa("abl_2cell",      "ablation", 2.0, rn_f * abl2_coat_cc, abl2_coat_cc, taero_hot_f * abl2_coat_cc,  0.0, 0.0);
+        run_wa("abl_3cell",      "ablation", 3.0, rn_f * abl3_coat_cc, abl3_coat_cc, taero_hot_f * abl3_coat_cc,  0.0, 0.0);
+        // Dynamic weather & surface contamination (effective-medium thin films on 1 outer surface cell)
+        run_wa("dirty_dust",     "weather",  1.0, rn_f, coat_win_cc, taero_hot_f, 0.9, 0.2); // 0.5 mm dry desert silica
+        run_wa("wet_rain",       "weather",  2.0, rn_f, coat_win_cc, ta_cool_f,   4.2, 3.8); // 0.15 mm freshwater rain
+        run_wa("dirty_mud_soot", "weather",  3.0, rn_f, coat_win_cc, ta_cool_f,   3.0, 6.0); // 0.4 mm wet mud + jet soot
+        run_wa("wet_salt",       "weather",  4.0, rn_f, coat_win_cc, ta_cool_f,   5.6, 9.5); // 0.20 mm maritime seawater
+        wa_csv.close();
     }
 
     (void) ex::write_snapshot<B>(

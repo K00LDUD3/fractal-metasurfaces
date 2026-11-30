@@ -346,6 +346,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
     hist_fp = s3 / "study3_layer_history.csv"
     sweep_fp = s3 / "study3_thermal_sweep.csv"
     amp_fp = s3 / "study3_amplitude_audit.csv"
+    wa_fp = s3 / "study3_weather_ablation_audit.csv"
 
     if conv_fp.exists():
         df = pd.read_csv(conv_fp)
@@ -683,6 +684,53 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.legend(h1 + [l3], lab1 + ["optimized peak |E| (norm.)"], frameon=False, fontsize=8.0, loc="upper left")
 
         fig.savefig(out_dir / "06_study3_amplitude_audit.png", dpi=180)
+        plt.close(fig)
+
+    if wa_fp.exists():
+        wdf = pd.read_csv(wa_fp)
+        wdf["abs_pct"] = wdf["absorption"] * 100.0
+
+        fig, axes = plt.subplots(1, 2, figsize=(13.6, 4.7), constrained_layout=True)
+
+        # Left: progressive directional air-friction front-surface ablation (0 -> 3 cells)
+        ax = axes[0]
+        abl = wdf[wdf["category"] == "ablation"].copy()
+        abl["depth_lam"] = abl["param"] * (1.0 / 96.0) * CARRIER_F0
+        case_labels = {
+            "tm_0": ("TM 0 deg", "o", "-"),
+            "tm_30": ("TM 30 deg", "s", "--"),
+            "tm_45": ("TM 45 deg", "^", "-."),
+            "te_0": ("TE 0 deg", "d", ":"),
+            "te_45": ("TE 45 deg", "v", (0, (3, 1, 1, 1))),
+        }
+        for cname, (lab, mk, ls) in case_labels.items():
+            sub = abl[abl["case"] == cname].sort_values("param")
+            if not sub.empty:
+                ax.plot(sub["depth_lam"], sub["abs_pct"], marker=mk, linestyle=ls, linewidth=1.9, label=lab)
+        ax.set_xlabel(r"front-surface air-friction ablation recession ($\Delta x / \lambda_0$)")
+        ax.set_ylabel("broadband absorption (%)")
+        ax.set_ylim(0.0, 105.0)
+        ax.set_title("Directional air-friction ablation survival (0 to 3 cells worn)")
+        ax.legend(frameon=False, fontsize=8.2, ncol=2, loc="lower left")
+
+        # Right: dynamic weather & contamination bar chart (clean / dust / rain / mud+soot / seawater)
+        ax = axes[1]
+        w_states = ["clean", "dirty_dust", "wet_rain", "dirty_mud_soot", "wet_salt"]
+        w_labels = ["Clean", "Dry Dust", "Rain (0.15mm)", "Mud+Soot", "Seawater"]
+        sub_w = wdf[wdf["scenario"].isin(w_states)]
+        c_order = ["tm_0", "tm_30", "tm_45", "te_0", "te_45"]
+        piv = sub_w.pivot(index="case", columns="scenario", values="abs_pct").reindex(index=c_order, columns=w_states)
+        piv.index = ["TM 0 deg", "TM 30 deg", "TM 45 deg", "TE 0 deg", "TE 45 deg"]
+        piv.columns = w_labels
+        piv.plot(kind="bar", ax=ax, width=0.80)
+        ax.set_ylim(0.0, 118.0)
+        ax.set_ylabel("broadband absorption (%)")
+        ax.set_xlabel("")
+        ax.set_title("Dynamic weather & surface fouling audit")
+        ax.tick_params(axis="x", rotation=0)
+        ax.legend(frameon=False, fontsize=8.0, ncol=3, loc="upper center")
+
+        fig.savefig(out_dir / "07_study3_weather_ablation.png", dpi=180)
         plt.close(fig)
 
 

@@ -360,3 +360,54 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 
 ### Key takeaway feeding directly into v8
 - `eroded` (`1`-cell `Porous_Si3N4` front skin, `0.068 lambda_0`) outperformed `nominal` (`2` cells, `0.135 lambda_0`) across almost every angle (`TM 0: 90.2%`, `TM 30: 87.1%`, `TM 45: 66.0%` [+13.2 pts!], `TE 45: 87.4%`) because the thicker `2`-cell `eps_r = 1.95` slab over `eps_r = 1.45` core created an extra front step-reflection at `TM 45 deg`. Using a `1`-cell ceramic outer skin (`--skin-cells 1`) AND explicitly training against directional **front-surface air-friction ablation** and **dynamic weather contamination (rainwater, seawater, dust, wet mud/soot)** is the exact target for `v8`.
+
+
+---
+
+## 2026-11-30 — Entry 9: v8 air-friction ablation & dynamic weather/fouling erosion robustness
+
+### Motivation (applying v7's thin-skin finding + operational aerospace stress)
+- `v7` revealed that a thinner `1`-cell (`0.068 lambda_0`) `Porous_Si3N4` rain/erosion skin over solid `Porous_SiO2_Core` jumped oblique `TM 45 deg` broadband absorption by `+13.2 pts` (`52.8% -> 66.0%`) by reducing front Fresnel step reflection.
+- Real aerospace coatings also experience two distinct operational surface attacks: (1) directional **air-friction / particle ablation** stripping `1-3` cells (`0.068-0.203 lambda_0`) off the leading face over mission life, and (2) **dynamic weather and contamination films** (dry silica dust, wet mud/soot, continuous freshwater rain, conductive maritime seawater).
+- `v8` trains directly against front-face ablation and surface rain contamination alongside Mach 3.2 broadband multi-angle stealth, then runs a full **40-case directional ablation + dynamic weather audit**.
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- Extended `step_coupled_tm_magnetic_thermal`, `step_coupled_te_magnetic_thermal`, `eval_case_and_grad`, and `run_eval_detached` with optional front-surface film perturbations (`surf_eps_add`, `surf_sig_add`) and directional ablation masks (`coat_override`).
+- Fixed `skin_ero_tile` to support `--skin-cells 1` cleanly (`max(0.0, skin_cells - 1.0)`), letting erosion actually test skin-loss without forcing a `0`-cell floor violation.
+- Added `--weather-ablation` CLI flag:
+  - Adds two live training branches alongside the 9 existing hot/cool/tolerance/angle branches: Branch 10 (2-cell front-ablated hot `TM 0 deg`, weight `0.10`) and Branch 11 (`0.15 mm` freshwater rain film cool `TM 0 deg`, weight `0.10`).
+  - Exports a 40-case `study3_weather_ablation_audit.csv` spanning `clean` and `1, 2, 3`-cell front ablation (`0 -> 0.203 lambda_0` worn off) plus `dirty_dust`, `wet_rain`, `dirty_mud_soot`, and `wet_salt` across all 5 `(pol, angle)` probes.
+- Added `07_study3_weather_ablation.png` to `scripts/plot_results.py` and rendered all 7 versioned `v8` plots to `graphs/v8_ablation_weather_erosion/` (`v1`–`v7` untouched).
+
+### Local run results (`--study 3 --nx 96 --ny 160 --tiles 16 --layers 5 --coat-min 0.34 --coat-max 0.64 --r-min 1.6 --skin-cells 1 --broadband --weather-ablation --steps 480 --seg 16 --epochs 55 --t-rec 420 --t-back 210 --h-aero 0.025 --mass-limit 1.60 --cost-weight 0.015`, CUDA/f64)
+- Build: zero errors, zero warnings. Runtime: ~6 min 40 s.
+- Resource telemetry: `VRAM: exigence=26.7 MiB, jit_peak=61.6 MiB`, `RAM: rss=287.3 MiB`, `IO: written=36.65 MiB`.
+- Converged 5-ply void-free all-ceramic stack (`loss 3.0689 -> 0.2931`, `disc = 0.0051`, `grayness = 0.0252`, `vol_frac = 0.5251`, `areal_mass = 1.419 <= 1.60`, `areal_cost = 1.814` [dimensionless placeholder], `Tpk = 391.9 C`, `viol = 0.0 C`, `open_edges = 0`):
+  - Layer 0 (`0.34-0.40`): `Porous_Si3N4` (`p = 0.9919`, fill `20.0%` = `1`-cell front radome fairing over `Porous_SiO2_Core`, peak `391.8 C < 1200 C`).
+  - Layer 1 (`0.40-0.46`): `100%` solid `Porous_SiO2_Core` (fill `0.00%` active, peak `334.3 C < 950 C`).
+  - Layer 2 (`0.46-0.52`): `SiC_f_SiO2` (`p = 0.9988`, fill `45.2%` rounded symmetric cones — widened from `34.6%` in `v7` to carry absorption even if the front wears back, peak `273.1 C < 1150 C`).
+  - Layer 3 (`0.52-0.58`): `SiC_CMC` (`p = 1.0000`, fill `99.8%`, peak `254.4 C < 1350 C`).
+  - Layer 4 (`0.58-0.64`): `SiC_CMC` (`p = 1.0000`, fill `100.0%`, peak `243.7 C < 1350 C`).
+- Broadband clean snapped performance across `0.50-1.50 f0` (`>3:1` band) vs `v7`:
+  - `TM 0 deg`: **`90.0%`** hot & **`90.0%`** cool (`+1.0 pt`; `S11` min **`-22.95 dB`**, **`73.8%`** of 3:1 band `<= -10 dB`, max `-7.27 dB`; eroded `90.2%`, dilated `89.7%`, `+-10%` `88.2-92.5%`).
+  - `TM 30 deg`: **`87.8%`** (`+4.1 pts`; `S11` min `-12.75 dB`, **`69.0%`** of 3:1 band `<= -10 dB`, `-9.94 dB` at `f0`; eroded `89.8%`, dilated `84.1%`).
+  - `TM 45 deg`: **`65.6%`** (`+12.8 pts` vs `v7`; eroded `75.3%`, dilated `52.8%`).
+  - `TE 0 deg`: **`88.0%`** (`+1.3 pts`; `S11` min **`-25.94 dB`**, **`66.7%`** of 3:1 band `<= -10 dB`; eroded `87.3%`, dilated `87.9%`).
+  - `TE 45 deg`: **`86.8%`** (`+0.5 pts`; `S11` min `-13.16 dB`, `47.6%` of 3:1 band `<= -10 dB`; eroded `87.4%`, dilated `87.2%`).
+- Thermal (`25-450 C`) and HPM (`0.25x-9x` power) audits: exact `0.0 C` violation across every thermal and HPM case (`Tpk = 485.5 C` at `9x` radar power, `abs_tm0 = 90.01%` invariant to 6 digits; `ferrite_control` failed by `+128.1 C` at `450 C` and `+72.4 C` at `9x` power).
+- **Directional air-friction ablation (`study3_weather_ablation_audit.csv`, `0 -> 3` cells = `0 -> 0.203 lambda_0` stripped from front):**
+  - `clean (0 cells)`: `TM0 90.0% / TM30 87.8% / TM45 65.6% / TE0 88.0% / TE45 86.8%` (`Tpk = 391.8 C`).
+  - `abl_1cell (-0.068 lambda_0)`: `90.3% / 90.9% / 77.3% / 88.4% / 88.8%` (`Tpk = 383.1 C`).
+  - `abl_2cell (-0.135 lambda_0)`: `90.2% / 91.3% / 79.0% / 88.2% / 89.7%` (`Tpk = 370.8 C`).
+  - `abl_3cell (-0.203 lambda_0)`: `90.4% / 91.7% / 80.4% / 88.2% / 90.5%` (`Tpk = 358.5 C`).
+  - **Self-grading ablation survival:** wearing off up to `0.203 lambda_0` (~6 mm at 10 GHz) of the front radome/spacer causes zero stealth collapse — oblique `TM 45 deg` actually *improves* by `+14.8 pts` (`65.6% -> 80.4%`) as the higher-index `Porous_Si3N4` (`eps_r = 1.95`) rain shield wears back to the lower-index `Porous_SiO2_Core` (`eps_r = 1.45`) while the protected `SiC_f_SiO2` / `SiC_CMC` absorber core underneath stays untouched.
+- **Dynamic weather & fouling audit (honest Fresnel physics on continuous surface films):**
+  - `dirty_dust` (`0.5 mm` dry silica): `TM0 89.3% / TM30 83.4% / TM45 49.6% / TE0 87.1% / TE45 83.9%` (minimal normal-incidence impact).
+  - `dirty_mud_soot` (`0.4 mm` wet mud+soot): `TM0 81.3% / TM30 62.6% / TM45 -0.8% / TE0 79.6% / TE45 82.3%`.
+  - `wet_rain` (`0.15 mm` continuous freshwater sheet): `TM0 75.3% / TM30 50.8% / TM45 -21.7% / TE0 74.2% / TE45 79.6%`.
+  - `wet_salt` (`0.20 mm` conductive maritime seawater): `TM0 69.6% / TM30 41.4% / TM45 -34.9% / TE0 69.7% / TE45 76.0%`.
+  - **Honest physics diagnosis:** No subsurface absorber can stop a continuous external sheet of high-permittivity conductive saltwater (`eps_r ~ 70, sigma ~ 4-5 S/m`) from acting as a front Fresnel mirror before the wave ever enters the coating (`R > 1` slightly at `TM 45 deg` because front-face specular reflection at `x = 0.33` undergoes less 2D `1/r` spreading than the bare-PEC reference at `x = 0.64`). Notably, p-polarized `TE 45 deg` still transmits via Brewster coupling and absorbs `76.0-82.3%` even under wet seawater/mud. Operationally, wet-film stealth protection requires a superhydrophobic/oleophobic ceramic topcoat (beading liquid into subwavelength droplets sheared off by airflow so no continuous conductive sheet forms).
+
+### Key items for final capstone iteration (v9)
+1. **Atmospheric altitude layers (`0-42 km` US Standard Atmosphere) & high-altitude collisional plasma sheath:** Model altitude-dependent ambient temperature, pressure, air density, convective aero-heating (`M = 0.8 -> 4.5`), and an exact ADE-FDTD Drude collisional plasma boundary layer (`omega_p, nu_c`) ahead of the coating to capture stratospheric ionization absorption vs overdense reflection blackout.
+2. **Right-end PEC backplate adhesion & CTE compatibility:** Quantify thermo-elastic mismatch strain, shear-lag bond stress, and thermal service margins of the ceramic back layer (`SiC_CMC`, `CTE = 4.2 ppm/K`) bonded to four real aerospace PEC backplate candidates (`Al 7075-T6`, `Ti-6Al-4V`, `Inconel 718`, `Metallized C/SiC`) and co-optimize inter-ply + backplate CTE compatibility in `v9`.

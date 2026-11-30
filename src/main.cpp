@@ -27,6 +27,7 @@ void print_usage(const char *argv0) {
         << "  --coat-min <double>    Study 3 coating front x/L (default: 0.36)\n"
         << "  --coat-max <double>    Study 3 PEC backplate x/L (default: 0.60)\n"
         << "  --broadband            Study 3 dual-carrier multi-octave pulse (0.50-1.55 f0 flat spectrum)\n"
+        << "  --weather-ablation     Study 3 train against 2-cell front ablation + rainwater film\n"
         << "  --cost-weight <double> Study 3 relative complexity weight (default: 0.025; 0 to ignore)\n"
         << "  --vol-max <double>     Window solid fill ceiling for Studies 1 & 3 (default: 0.50)\n"
         << "  --epochs <int>         Optimization epochs per study (default: 60)\n"
@@ -146,6 +147,8 @@ int main(int argc, char **argv) {
             cfg.coat_max_x = std::stod(require_value(i, arg));
         } else if (arg == "--broadband") {
             cfg.broadband_pulse = true;
+        } else if (arg == "--weather-ablation") {
+            cfg.weather_ablation = true;
         } else if (arg == "--cost-weight") {
             cfg.cost_weight = std::stod(require_value(i, arg));
         } else if (arg == "--vol-max") {
