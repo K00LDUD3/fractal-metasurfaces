@@ -411,3 +411,70 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 ### Key items for final capstone iteration (v9)
 1. **Atmospheric altitude layers (`0-42 km` US Standard Atmosphere) & high-altitude collisional plasma sheath:** Model altitude-dependent ambient temperature, pressure, air density, convective aero-heating (`M = 0.8 -> 4.5`), and an exact ADE-FDTD Drude collisional plasma boundary layer (`omega_p, nu_c`) ahead of the coating to capture stratospheric ionization absorption vs overdense reflection blackout.
 2. **Right-end PEC backplate adhesion & CTE compatibility:** Quantify thermo-elastic mismatch strain, shear-lag bond stress, and thermal service margins of the ceramic back layer (`SiC_CMC`, `CTE = 4.2 ppm/K`) bonded to four real aerospace PEC backplate candidates (`Al 7075-T6`, `Ti-6Al-4V`, `Inconel 718`, `Metallized C/SiC`) and co-optimize inter-ply + backplate CTE compatibility in `v9`.
+
+
+---
+
+## 2026-11-30 — Entry 10: v9 atmospheric altitude layers (0-42 km), ADE-FDTD Drude plasma sheath & right-end PEC metal adhesion co-design
+
+### Motivation (completing the practical aerospace envelope)
+- `v7`–`v8` solved broadband `>3:1` ceramic stealth, high-power radar linearity (`9x` power), thermal/Curie survival (`0 C` violation to `450 C`), and directional front-face ablation survival (`65.6% -> 80.4%` at `TM 45 deg`).
+- Three real-world aerospace physics questions remained:
+  1. **Atmospheric altitude layers & pressure (`0-42 km`, US Standard Atmosphere 1976):** how ambient pressure drop (`101.3 -> 0.21 kPa`), air density thinning (`1.000 -> 0.00235`), vacuum burst differential (`0 -> 101.1 kPa`), and Mach `0.8 -> 4.8` convective aero-heating affect coating performance and survival.
+  2. **High-altitude shock/boundary-layer ionization:** how a dispersive collisional Drude plasma sheath ahead of the coating shifts radar reflection from collisional damping (`25 km`) to Snell critical-angle oblique reflection and overdense blackout (`42 km`).
+  3. **Right-end PEC backplate adhesion & CTE compatibility:** `v8`'s `SiC_CMC` back ply (`CTE = 4.2 ppm/K`) has a `4.4 ppm/K` mismatch to `Ti-6Al-4V` (`8.6 ppm/K`) and an `8.8 ppm/K` mismatch to `Inconel 718` (`13.0 ppm/K`). `v9` adds a verified high-temp CTE-transition ceramic (`Al2O3_SiC`, `CTE = 7.4 ppm/K`) and differentiable PEC-bondline + inter-ply CTE compatibility regularization, then audits all 4 aerospace PEC substrates (`Al 7075-T6`, `Ti-6Al-4V`, `Inconel 718`, `Metallized C/SiC`).
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- Added **exact leapfrog-trapezoidal ADE-FDTD Drude collisional plasma current** (`Jpz` on `V` for TM; `Jpx` on `FY`, `Jpy` on `FX` for TE) via `make_tm_plasma_schema` / `make_te_plasma_schema`, driven on a smooth `4`-cell (`~0.27 lambda_0`) shock/boundary-layer sheath profile strictly upstream of `coat_min_x` (peaks `1.5` cells off the wall, drops at cooled wall due to surface recombination, tapers cleanly to freestream vacuum).
+- Added exact **US Standard Atmosphere 1976** helper (`isa_standard_atmosphere(alt_km)`, `0-47 km` across Troposphere, Lower/Upper Stratosphere, Stratopause), turbulent recovery temperature `aero_recovery_temp_c(t_atm, mach)`, and altitude-density-scaled aero-thermal Robin solver `solve_aero_u1_h(kap_tile, h_alt)`.
+- Expanded the void-free ceramic/hybrid catalog to **6 materials** by adding **`Al2O3_SiC`** (`eps_r = 7.2, sig = 14.0, kappa = 4.2e-3, mass = 3.40, cost_index = 2.8 [placeholder], T_max = 1300 C, CTE = 7.4 ppm/K`).
+- Added CLI flags `--plasma-robust` (Branch 12: stratospheric `25 km, M=3.5` plasma `fp/f0=0.35, nu/w0=0.20` at `TM 0 deg`), `--target-pec-cte` (`8.6 ppm/K` for `Ti-6Al-4V`), and `--cte-weight` (differentiable PEC-bondline + adjacent inter-ply CTE grading loss).
+- Exported two new physics audits (`study3_atmosphere_plasma_audit.csv`, `study3_pec_adhesion_audit.csv`) and added 3-panel `08_study3_atmosphere_plasma_pec.png` to `scripts/plot_results.py`, saving all 8 versioned figures to `graphs/v9_altitude_plasma_pec_bond/` (`v1`–`v8` untouched).
+
+### Local run results (`--study 3 --nx 96 --ny 160 --tiles 16 --layers 5 --coat-min 0.34 --coat-max 0.64 --r-min 1.6 --skin-cells 1 --broadband --weather-ablation --plasma-robust --target-pec-cte 8.6 --cte-weight 0.045 --steps 480 --seg 16 --epochs 55 --t-rec 432 --t-back 210 --h-aero 0.025 --mass-limit 1.68 --cost-weight 0.015`, CUDA/f64)
+- Build: zero errors, zero warnings. Runtime: ~7 min 15 s.
+- Resource telemetry: `VRAM: exigence=122.2 MiB, jit_peak=71.3 MiB`, `RAM: rss=320.5 MiB`, `IO: written=40.08 MiB`.
+- **Emergent 5-ply graded-index & graded-CTE all-ceramic stack** (`loss 2.5744 -> 0.2938`, `disc = 0.0063`, `grayness = 0.0313`, `vol_frac = 0.5039`, `areal_mass = 1.5459 <= 1.68` [even below v6's 1.55!], `areal_cost = 1.739` [dimensionless placeholder, lower than v8's 1.814], `Tpk = 403.1 C`, `viol = 0.0 C`, `open_edges = 0`):
+  - Layer 0 (`0.34-0.40`, rain/erosion fairing): **`Porous_Si3N4`** (`p = 0.9950`, fill `20.0%` = `1`-cell skin, `eps_r = 1.95`, `CTE = 3.2 ppm/K`, peak `403.0 C < 1200 C`).
+  - Layer 1 (`0.40-0.46`, matching spacer): `100%` solid **`Porous_SiO2_Core`** (fill `0.00%` active, `eps_r = 1.45`, peak `343.8 C < 950 C` — zero trapped air pockets, immune to `101.1 kPa` high-altitude vacuum burst!).
+  - Layer 2 (`0.46-0.52`, transition cones): **`SiC_f_SiO2`** (`p = 0.9996`, fill `38.3%` rounded symmetric cones, `eps_r = 3.60`, `CTE = 2.8 ppm/K`, peak `278.8 C < 1150 C`).
+  - Layer 3 (`0.52-0.58`, primary absorber): **`SiC_CMC`** (`p = 0.9997`, fill `96.8%`, `eps_r = 5.80`, `CTE = 4.2 ppm/K`, peak `257.7 C < 1350 C`).
+  - Layer 4 (`0.58-0.64`, right-end PEC bondline): **`Al2O3_SiC`** (`p = 1.0000`, fill `100.0%`, `eps_r = 7.20`, `CTE = 7.4 ppm/K`, peak `246.6 C < 1300 C`) — autonomously discovered BOTH a smoother monotonic impedance ramp (`1.95 -> 1.45 -> 3.60 -> 5.80 -> 7.20 -> PEC`) AND a ceramic-to-titanium CTE bridge (`4.2 -> 7.4 -> 8.6 ppm/K`)!
+- **Best clean broadband `0.50-1.50 f0` (`>3:1` band) performance of the entire `v1`-`v9` series:**
+  - `TM 0 deg`: **`91.7%`** hot & cool (`+1.7 pts` vs `v8`; `S11` min **`-23.48 dB`**, **`81.0%`** of full 3:1 band `<= -10 dB`, max `-7.25 dB`; eroded `90.7%`, dilated `91.2%`, `+-10%` `87.7-93.9%`).
+  - `TM 30 deg`: **`88.5%`** (`+0.7 pts` vs `v8`; `S11` min `-12.70 dB`, **`76.2%`** of 3:1 band `<= -10 dB`; eroded `90.2%`).
+  - `TM 45 deg`: **`66.4%`** (`+0.8 pts` vs `v8`, `+13.6 pts` vs `v7`; eroded `75.9%`, ablated 3-cell **`81.2%`**!).
+  - `TE 0 deg`: **`87.4%`** (`S11` min **`-22.93 dB`**, `-12.78 dB` at `f0`, **`69.0%`** of 3:1 band `<= -10 dB`).
+  - `TE 45 deg`: **`87.6%`** (`+0.8 pts` vs `v8`; `S11` min `-13.11 dB`, **`59.5%`** of 3:1 band `<= -10 dB`, `+11.9 pts` vs `v8`!).
+- **Directional ablation, weather, thermal & HPM audits (all retained/improved vs v8):**
+  - Front ablation (`0 -> 3` cells = `0 -> 0.203 lambda_0`): `TM 0` `91.7% -> 91.2%`, `TM 30` `88.5% -> 92.2%`, `TM 45` **`66.4% -> 81.2%`**, `TE 45` `87.6% -> 91.2%`.
+  - HPM `9x` radar power at Mach 3.5 (`432 C`): exact `91.67%` invariance, `Tpk = 498.4 C`, **`0.0 C` violation** (`ferrite_control` failed by `+74.3 C` at `9x` power and `+128 C` at `450 C`).
+- **US Standard Atmosphere (`0-42 km`) & Drude Plasma Sheath audit (`study3_atmosphere_plasma_audit.csv`):**
+  - `0 km` Sea-Level (`M 0.8`, `101.3 kPa`, `T_rec 48 C`): `TM0 91.7% / TM45 66.4% / TE0 87.4%`, `Tpk = 66.2 C`, `viol = 0 C`.
+  - `3 km` Troposphere (`M 1.6`, `70.1 kPa`, `T_rec 118 C`, `dP = 31.2 kPa`): `91.7% / 66.4% / 87.4%`, `Tpk = 115.0 C`, `viol = 0 C`.
+  - `11 km` Tropopause (`M 2.4`, `22.6 kPa`, `T_rec 166 C`, `dP = 78.7 kPa`, `fp/f0 = 0.05`): `91.7% / 66.3% / 87.5%`, `Tpk = 161.1 C`, `viol = 0 C`.
+  - `25 km` Stratosphere (`M 3.5`, `2.51 kPa`, `T_rec 432 C`, `dP = 98.8 kPa`, `fp/f0 = 0.35, nu/w0 = 0.20`): `TM0 91.0% / TM45 59.1% / TE0 88.3%` (collisional plasma slightly *boosted* `TE 0` by `+0.9 pts`!), `Tpk = 402.9 C`, `viol = 0 C`.
+  - `42 km` Stratopause (`M 4.8`, `0.21 kPa`, `rho_rel = 0.00235`, `dP = 101.1 kPa`, `T_rec = 1036 C`, `h_aero = 0.0099`, `fp/f0 = 0.65, nu/w0 = 0.04`): thin rarefied air reduces convective flux so `Tpk = 837.5 C` (**still `0.0 C` violation** below `Porous_Si3N4`'s `1200 C` and `SiO2_Core`'s `950 C`!), while low-collision rarefied plasma cuts `TM 0` to `79.2%`, `TE 0` to `80.7%`, and bends oblique `TM 45` down to `22.2%` as `fp/f0 = 0.65` approaches the Snell `45 deg` total-internal-reflection threshold (`fp/f0 = sin(45 deg) = 0.707`).
+  - **Plasma sweep (`fp/f0 = 0.0 -> 1.0`):** at `fp/f0 = 0.20` collisional (`25 km`), `TM 0` rises slightly (`91.67% -> 91.71%`) and `TE 0` rises (`87.4% -> 88.5%` at `fp/f0 = 0.40`) due to Drude collisional electron-neutral absorption; above `fp/f0 = 0.60`, rarefied (`nu/w0 = 0.04`) reflects much harder than collisional (`nu/w0 = 0.25`) — at `fp/f0 = 1.0`, `TM 0` drops to `67.6%` (collisional) vs `52.9%` (rarefied) while `TM 45` hits strong plasma-sheath specular reflection (`-24.6%` collisional / `-50.4%` rarefied — radar reflects off the ionized air sheath before reaching any coating!).
+  - **High-altitude pressure rupture elimination:** solid void-free `Porous_SiO2_Core` experiences zero closed-cell internal gas expansion under `dP = 101.1 kPa` (~1 atm vacuum differential at `42 km`), eliminating the thermal-bubble / altitude-burst failure mode of `v5`'s hollow air pockets.
+- **Right-end PEC backplate adhesion audit (`study3_pec_adhesion_audit.csv`, 1D Volkersen shear-lag model, `eta_lag = 3.0`, `nu = 0.30`):**
+  - **`Ti-6Al-4V` (`8.6 ppm/K`, `T_max = 425 C`, `4.43 g/cm^3`, active Ti-ceramic braze `45 MPa`):**
+    - `v8` `SiC_CMC` (`4.2 ppm/K`): `dCTE = 4.4 ppm/K` -> `24.1 MPa` (`SF = 1.87x`) at Mach 3.5 (`210 C`), `38.1 MPa` (`SF = 1.18x`, `MARGINAL`) at Mach 4.8 (`320 C`).
+    - **`v9` `Al2O3_SiC` (`7.4 ppm/K`): `dCTE = 1.2 ppm/K` -> `6.58 MPa` (`SF = 6.84x`, `PASS` — 3.67x lower shear stress!) at Mach 3.5, and `10.4 MPa` (`SF = 4.33x`, `PASS`) even at Mach 4.8 (`320 C`)!**
+  - **`Inconel 718` (`13.0 ppm/K`, `T_max = 650 C`, `8.19 g/cm^3`, Ni active braze `55 MPa`):**
+    - `v8` `SiC_CMC`: `54.0 MPa` (`SF = 1.02x`, `MARGINAL`) at Mach 3.5, **`85.3 MPa` (`BOND_FAIL`)** at Mach 4.8!
+    - **`v9` `Al2O3_SiC`: `34.4 MPa` (`SF = 1.60x`, `PASS`)** at Mach 3.5, `54.3 MPa` (`SF = 1.01x`, `MARGINAL`) at Mach 4.8 (needs graded TBC strain pad above `320 C` backplate soak).
+  - **`Metallized C/SiC` (`3.0 ppm/K`, `T_max = 1200 C`, `2.10 g/cm^3`, co-sintered mesh `50 MPa`):**
+    - Both pass at Mach 3.5 (`v9`: `28.9 MPa`, `SF = 1.73x`), while **`v8` `SiC_CMC` (`4.2 ppm/K`) is the ideal native match (`dCTE = 1.2 ppm/K`, `7.9 MPa`, `SF = 6.34x` at Mach 3.5 and `4.01x` at Mach 4.8)** for ultra-high-Mach all-composite airframes (`--target-pec-cte 3.0`)!
+  - **`Al 7075-T6` (`23.6 ppm/K`, `T_max = 150 C`, `2.81 g/cm^3`, compliant silicone adhesive `22 MPa`):**
+    - **`PASS` at subsonic/transonic (`0 km, T_back = 35 C`: `0.70 MPa`, `SF = 31.4x`)**, but **`THERMAL_FAIL` at Mach 3.5 (`210 C`, `-60 C` margin) and Mach 4.8 (`320 C`, `-170 C` margin)** — aluminum over-ages and silicone adhesives soften above `150-180 C`.
+
+### Practical deployment blueprint (`v9` capstone takeaways)
+- **Airframe-matched PEC bonding rule:**
+  - Subsonic / transonic (`M <= 1.5`, `T_back <= 130 C`): bond `v9` to **`Al 7075-T6`** via compliant silicone RAM adhesive (`SF > 30x`).
+  - Supersonic Mach `1.6-3.8` (`T_back <= 350 C`, primary envelope): bond `v9` (`Al2O3_SiC` base) to **`Ti-6Al-4V`** via active Ti-ceramic braze (`SF = 6.8x` at Mach 3.5, `4.3x` at Mach 4.8, zero thermal/Curie failure).
+  - Extreme hypersonic (`M > 4.2`, `T_back > 425 C`): pair `SiC_CMC` base (`--target-pec-cte 3.0`) with **`Metallized C/SiC`** (`2.1 g/cm^3`, `1200 C`, `SF > 4x`) rather than heavy `Inconel 718` (`8.19 g/cm^3`).
+- **Remaining physical boundaries (honest limits for future 3D / vendor-data phases):**
+  1. Continuous conductive seawater/rain films still require a superhydrophobic/oleophobic ceramic topcoat (beading droplets before airflow shear prevents continuous Fresnel sheet reflection).
+  2. Overdense plasma blackout (`fp/f0 > 0.71` oblique, `>= 1.0` normal) is an external ionized-air reflection wall — stealth above Mach 5 requires aerodynamic shock-weakening / electrophilic plasma quenchants alongside the RAM tile.
+  3. Real vendor `$/m^2` pricing (currently tracked only as dimensionless `cost_index`) and full 3D Bloch-periodic dual-azimuth optimization remain open for when vendor economic quotes and 3D CAD integration are supplied.

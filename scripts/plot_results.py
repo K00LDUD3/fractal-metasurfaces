@@ -347,6 +347,8 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
     sweep_fp = s3 / "study3_thermal_sweep.csv"
     amp_fp = s3 / "study3_amplitude_audit.csv"
     wa_fp = s3 / "study3_weather_ablation_audit.csv"
+    atm_fp = s3 / "study3_atmosphere_plasma_audit.csv"
+    pec_fp = s3 / "study3_pec_adhesion_audit.csv"
 
     if conv_fp.exists():
         df = pd.read_csv(conv_fp)
@@ -388,7 +390,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.legend(frameon=False, fontsize=8.5)
 
         ax = axes[1, 1]
-        m_cap = 1.55 if is_degc else 1.25
+        m_cap = 1.68 if (lay_fp.exists() and "p_al2o3sic" in pd.read_csv(lay_fp, nrows=1).columns) else (1.55 if is_degc else 1.25)
         ax.plot(df["epoch"], df["areal_mass"], label=f"areal mass (cap {m_cap:.2f})")
         ax.axhline(m_cap, color="tab:blue", linestyle=":", alpha=0.5)
         ax.plot(df["epoch"], df["areal_cost"], linestyle="--", label="areal cost index")
@@ -429,7 +431,8 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         extent = [xs_w[0], xs_w[-1], ys_w[0], ys_w[-1]]
         wide_ap = y_max > 1.2
         has_core = float(mat_id.min()) < -1.5
-        has_5mat = float(mat_id.max()) > 4.5
+        has_6mat = float(mat_id.max()) > 5.5
+        has_5mat = (not has_6mat) and (float(mat_id.max()) > 4.5)
         is_degc = float(temp.max()) > 10.0
         coat_min = 0.36
         coat_max = 0.60
@@ -438,7 +441,15 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             coat_min = float(ldf["x_min"].min())
             coat_max = float(ldf["x_max"].max())
 
-        if has_5mat:
+        if has_6mat:
+            # -2=Air, -1=SiO2 Core, 0=Si3N4, 1=Quartz-PI, 2=SiCf-SiO2, 3=SiC-CMC, 4=Al2O3-SiC, 5=NiZn-Fer, 6=PEC
+            mat_cmap = ListedColormap([
+                "#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#eab308", "#ea580c", "#b91c1c", "#581c87", "#cbd5e1"
+            ])
+            mat_norm = BoundaryNorm([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5], mat_cmap.N)
+            cbar_ticks = [-2, -1, 0, 1, 2, 3, 4, 5, 6]
+            cbar_labels = ["Air", "SiO2 Core", "Si3N4", "Quartz-PI", "SiCf-SiO2", "SiC-CMC", "Al2O3-SiC", "NiZn-Fer", "PEC"]
+        elif has_5mat:
             # -2=Air, -1=SiO2 Core, 0=Porous_Si3N4, 1=Quartz-PI, 2=SiCf-SiO2, 3=SiC-CMC, 4=NiZn-Fer, 5=PEC
             mat_cmap = ListedColormap(["#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#eab308", "#ea580c", "#581c87", "#cbd5e1"])
             mat_norm = BoundaryNorm([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5], mat_cmap.N)
@@ -580,7 +591,16 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         fig, axes = plt.subplots(1, len(layers), figsize=(3.2 * len(layers), 3.6), constrained_layout=True, sharey=True)
         if len(layers) == 1:
             axes = [axes]
-        if "p_si3n4" in hdf.columns:
+        if "p_al2o3sic" in hdf.columns:
+            cols = [
+                ("p_si3n4", "Porous_Si3N4 (3.2ppm)", "#0ea5e9"),
+                ("p_quartz", "Quartz_PI (300C)", "#60a5fa"),
+                ("p_sicf", "SiCf_SiO2 (2.8ppm)", "#eab308"),
+                ("p_sic", "SiC_CMC (4.2ppm)", "#ea580c"),
+                ("p_al2o3sic", "Al2O3_SiC (7.4ppm)", "#b91c1c"),
+                ("p_ferrite", "NiZn_Ferrite (Tc=200C)", "#6b21a8"),
+            ]
+        elif "p_si3n4" in hdf.columns:
             cols = [
                 ("p_si3n4", "Porous_Si3N4 (1200C)", "#0ea5e9"),
                 ("p_quartz", "Quartz_PI (300C)", "#60a5fa"),
@@ -731,6 +751,103 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.legend(frameon=False, fontsize=8.0, ncol=3, loc="upper center")
 
         fig.savefig(out_dir / "07_study3_weather_ablation.png", dpi=180)
+        plt.close(fig)
+
+    if atm_fp.exists() and pec_fp.exists():
+        adf = pd.read_csv(atm_fp)
+        pdf = pd.read_csv(pec_fp)
+
+        fig, axes = plt.subplots(1, 3, figsize=(18.0, 5.1), constrained_layout=True)
+
+        # Panel 1: US Standard Atmosphere flight profile (0 -> 42 km, M 0.8 -> 4.8)
+        ax = axes[0]
+        alt_df = adf[adf["category"] == "altitude"].copy()
+        alt_df["abs_pct"] = alt_df["absorption"] * 100.0
+        for cname, lab, mk, ls, col in [
+            ("tm_0", "TM 0 deg", "o", "-", "#2563eb"),
+            ("tm_45", "TM 45 deg", "^", "--", "#0891b2"),
+            ("te_0", "TE 0 deg", "s", ":", "#d97706"),
+        ]:
+            sub = alt_df[alt_df["case"] == cname].sort_values("alt_km")
+            if not sub.empty:
+                ax.plot(sub["alt_km"], sub["abs_pct"], marker=mk, linestyle=ls, linewidth=2.0, color=col, label=lab)
+        tm0_alt = alt_df[alt_df["case"] == "tm_0"].sort_values("alt_km")
+        ax2 = ax.twinx()
+        l_tp, = ax2.plot(tm0_alt["alt_km"], tm0_alt["peak_temp_c"], marker="d", linestyle="-.",
+                         linewidth=1.7, color="#dc2626", label="peak T (deg C)")
+        ax.set_xlabel("altitude h (km, ISA 1976: M0.8 -> M4.8)")
+        ax.set_ylabel("broadband absorption (%)")
+        ax.set_xlim(-3.0, 45.5)
+        ax.set_ylim(-5.0, 114.0)
+        ax2.set_ylabel("peak coating temperature (deg C)", color="#dc2626")
+        ax2.set_ylim(0.0, max(950.0, float(tm0_alt["peak_temp_c"].max()) * 1.18))
+        offsets = {0.0: (-4, 8), 3.0: (14, -22), 11.0: (2, 8), 25.0: (0, 8), 42.0: (-4, 10)}
+        for _, r in tm0_alt.iterrows():
+            dx_pt, dy_pt = offsets.get(round(float(r["alt_km"]), 1), (0, 8))
+            ax.annotate(f"M{r['mach']:.1f}\n{r['p_kpa']:.1f}kPa",
+                        xy=(r["alt_km"], max(0.0, r["abs_pct"])),
+                        xytext=(dx_pt, dy_pt), textcoords="offset points",
+                        ha="center", fontsize=6.8, color="#334155")
+        ax.set_title("ISA atmospheric flight layers (0-42 km)")
+        h1, lab1 = ax.get_legend_handles_labels()
+        ax.legend(h1 + [l_tp], lab1 + ["peak T (deg C)"], frameon=False, fontsize=7.6, loc="center left")
+
+        # Panel 2: High-altitude ADE-FDTD Drude plasma ionization sweep (fp/f0 = 0 -> 1.0)
+        ax = axes[1]
+        for cat, cname, lab, mk, ls, col in [
+            ("plasma_collisional", "tm_0",  "Collisional 25km (TM 0)",  "o", "-",  "#2563eb"),
+            ("plasma_collisional", "tm_45", "Collisional 25km (TM 45)", "s", "--", "#38bdf8"),
+            ("plasma_rarefied",    "tm_0",  "Rarefied 42km (TM 0)",     "^", "-",  "#9333ea"),
+            ("plasma_rarefied",    "tm_45", "Rarefied 42km (TM 45)",    "v", "--", "#c026d3"),
+        ]:
+            sub = adf[(adf["category"] == cat) & (adf["case"] == cname)].sort_values("fp_f0")
+            if not sub.empty:
+                ax.plot(sub["fp_f0"], sub["absorption"] * 100.0, marker=mk, linestyle=ls,
+                        linewidth=1.9, color=col, label=lab)
+        ax.axhline(0.0, color="#64748b", linewidth=0.8, linestyle=":")
+        ax.axvline(0.707, color="#9333ea", linewidth=0.9, linestyle=":", alpha=0.75)
+        ax.text(0.725, 34.0, "Snell 45 deg\nTIR cliff", fontsize=7.3, color="#7e22ce")
+        ax.set_xlabel(r"sheath plasma frequency ratio $f_p / f_0$")
+        ax.set_ylabel("apparent absorption 1 - R (%)")
+        ax.set_ylim(-55.0, 108.0)
+        ax.set_title("Drude ADE-FDTD plasma ionization sweep")
+        ax.legend(frameon=False, fontsize=7.6, loc="lower left")
+
+        # Panel 3: Right-end PEC metal adhesion & Volkersen shear-lag stress at Mach 3.5 (T_back = 210 C)
+        ax = axes[2]
+        m35 = pdf[pdf["regime"] == "mach35_25km_T210C"].copy()
+        metals_ord = ["Al_7075_T6", "Ti_6Al_4V", "Inconel_718", "Metallized_CSiC"]
+        m_labels = ["Al 7075-T6\n(23.6ppm, 150C)", "Ti-6Al-4V\n(8.6ppm, 425C)",
+                    "Inconel 718\n(13.0ppm, 650C)", "Met. C/SiC\n(3.0ppm, 1200C)"]
+        v9_sub = m35[m35["design"] == "optimized_v9"].set_index("metal").reindex(metals_ord)
+        v8_sub = m35[m35["design"] == "sic_cmc_baseline"].set_index("metal").reindex(metals_ord)
+        x = np.arange(len(metals_ord))
+        w = 0.34
+        v9_mat = str(v9_sub["back_ply_mat"].iloc[0])
+        b1 = ax.bar(x - w / 2, v8_sub["shear_stress_mpa"], width=w, color="#f97316", alpha=0.85,
+                    label="v8 base (SiC_CMC, 4.2ppm)")
+        b2 = ax.bar(x + w / 2, v9_sub["shear_stress_mpa"], width=w, color="#b91c1c", alpha=0.92,
+                    label=f"v9 base ({v9_mat}, {v9_sub['ply_cte_ppm'].iloc[0]:.1f}ppm)")
+        # Allowable bondline shear strength cap per substrate
+        for i, m in enumerate(metals_ord):
+            allow = float(v9_sub.loc[m, "tau_allow_mpa"])
+            st = str(v9_sub.loc[m, "status"])
+            sf = float(v9_sub.loc[m, "safety_factor"])
+            ax.plot([i - 0.40, i + 0.40], [allow, allow], color="#0f172a", linewidth=2.0, linestyle="--")
+            badge_y = max(allow, float(v8_sub.loc[m, "shear_stress_mpa"]), float(v9_sub.loc[m, "shear_stress_mpa"])) + 2.2
+            badge_col = "#dc2626" if "FAIL" in st else ("#d97706" if st == "MARGINAL" else "#15803d")
+            badge_txt = "THERMAL FAIL\n(>150 C)" if st == "THERMAL_FAIL" else f"v9 {st}\n(SF={sf:.1f}x)"
+            ax.text(i, badge_y, badge_txt, ha="center", va="bottom", fontsize=7.2,
+                    fontweight="bold", color=badge_col)
+        ax.plot([], [], color="#0f172a", linewidth=2.0, linestyle="--", label="bond shear limit (MPa)")
+        ax.set_xticks(x)
+        ax.set_xticklabels(m_labels, fontsize=7.6)
+        ax.set_ylabel("Volkersen edge shear stress (MPa)")
+        ax.set_ylim(0.0, 74.0)
+        ax.set_title("Right-end PEC backplate adhesion (Mach 3.5, 210 C)")
+        ax.legend(frameon=False, fontsize=7.5, loc="upper left")
+
+        fig.savefig(out_dir / "08_study3_atmosphere_plasma_pec.png", dpi=180)
         plt.close(fig)
 
 

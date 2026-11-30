@@ -39,6 +39,9 @@ struct RunConfig {
     double coat_max_x       = 0.60;  ///< Study 3: PEC backplate x/L (default 0.60; 0.64 for 5-ply broadband)
     bool broadband_pulse    = false; ///< Study 3: dual-carrier multi-octave pulse (0.50-1.55 f0 flat spectrum)
     bool weather_ablation   = false; ///< Study 3: train against front-face ablation + rainwater surface film
+    bool plasma_robust      = false; ///< Study 3: train against high-altitude stratospheric plasma boundary layer
+    double target_pec_cte   = 8.6;   ///< Study 3: target metal PEC backplate CTE in ppm/K (8.6 = Ti-6Al-4V)
+    double cte_weight       = 0.0;   ///< Study 3: inter-ply & PEC-bondline CTE compatibility weight (0 disables)
     double cost_weight      = 0.025; ///< Study 3: relative cost-complexity tie-breaker (0 to ignore cost)
     size_t epochs           = 60;
     size_t steps            = 420;
@@ -160,16 +163,20 @@ struct CoupledFieldIds {
     ex::FieldId f1;   ///< TM: Hx (FX),      TE: Ex (FY)
     ex::FieldId f2;   ///< TM: Hy (FY),      TE: Ey (FX)
     ex::FieldId temp; ///< Temperature rise dT (cell center)
+    ex::FieldId jp0       = {};    ///< Optional Drude ADE plasma current: Jpz (TM, V) or Jpx (TE, FY)
+    ex::FieldId jp1       = {};    ///< Optional Drude ADE plasma current: Jpy (TE, FX)
+    bool has_plasma       = false; ///< Whether schema includes auxiliary Drude plasma current fields
 };
 
 inline std::pair<std::shared_ptr<ex::StateSchema>, CoupledFieldIds>
 make_tm_schema(size_t dof_count) {
     auto sc = ex::StateSchema::create();
     CoupledFieldIds ids {
-        .f0   = sc->add_field("Ez", dof_count, 1),
-        .f1   = sc->add_field("Hx", dof_count, 1),
-        .f2   = sc->add_field("Hy", dof_count, 1),
-        .temp = sc->add_field("T",  dof_count, 1),
+        .f0         = sc->add_field("Ez", dof_count, 1),
+        .f1         = sc->add_field("Hx", dof_count, 1),
+        .f2         = sc->add_field("Hy", dof_count, 1),
+        .temp       = sc->add_field("T",  dof_count, 1),
+        .has_plasma = false,
     };
     return { std::move(sc), ids };
 }
@@ -178,12 +185,77 @@ inline std::pair<std::shared_ptr<ex::StateSchema>, CoupledFieldIds>
 make_te_schema(size_t dof_count) {
     auto sc = ex::StateSchema::create();
     CoupledFieldIds ids {
-        .f0   = sc->add_field("Hz", dof_count, 1),
-        .f1   = sc->add_field("Ex", dof_count, 1),
-        .f2   = sc->add_field("Ey", dof_count, 1),
-        .temp = sc->add_field("T",  dof_count, 1),
+        .f0         = sc->add_field("Hz", dof_count, 1),
+        .f1         = sc->add_field("Ex", dof_count, 1),
+        .f2         = sc->add_field("Ey", dof_count, 1),
+        .temp       = sc->add_field("T",  dof_count, 1),
+        .has_plasma = false,
     };
     return { std::move(sc), ids };
+}
+
+inline std::pair<std::shared_ptr<ex::StateSchema>, CoupledFieldIds>
+make_tm_plasma_schema(size_t dof_count) {
+    auto sc = ex::StateSchema::create();
+    CoupledFieldIds ids {
+        .f0         = sc->add_field("Ez",  dof_count, 1),
+        .f1         = sc->add_field("Hx",  dof_count, 1),
+        .f2         = sc->add_field("Hy",  dof_count, 1),
+        .temp       = sc->add_field("T",   dof_count, 1),
+        .jp0        = sc->add_field("Jpz", dof_count, 1),
+        .has_plasma = true,
+    };
+    return { std::move(sc), ids };
+}
+
+inline std::pair<std::shared_ptr<ex::StateSchema>, CoupledFieldIds>
+make_te_plasma_schema(size_t dof_count) {
+    auto sc = ex::StateSchema::create();
+    CoupledFieldIds ids {
+        .f0         = sc->add_field("Hz",  dof_count, 1),
+        .f1         = sc->add_field("Ex",  dof_count, 1),
+        .f2         = sc->add_field("Ey",  dof_count, 1),
+        .temp       = sc->add_field("T",   dof_count, 1),
+        .jp0        = sc->add_field("Jpx", dof_count, 1),
+        .jp1        = sc->add_field("Jpy", dof_count, 1),
+        .has_plasma = true,
+    };
+    return { std::move(sc), ids };
+}
+
+/// US Standard Atmosphere 1976 exact layer model (0-47 km: Troposphere -> Stratopause).
+struct IsaAtmosphere {
+    double alt_km  = 0.0;
+    double t_atm_c = 15.0;    ///< Ambient static air temperature (deg C)
+    double p_kpa   = 101.325; ///< Ambient static air pressure (kPa)
+    double rho_rel = 1.0;     ///< Air density ratio rho(h) / rho_sea_level
+};
+
+inline IsaAtmosphere isa_standard_atmosphere(double alt_km) {
+    const double h = std::clamp(alt_km, 0.0, 47.0);
+    double t_k     = 288.15;
+    double p_kpa   = 101.325;
+    if (h <= 11.0) {
+        t_k   = 288.15 - 6.5 * h;
+        p_kpa = 101.325 * std::pow(t_k / 288.15, 5.255876);
+    } else if (h <= 20.0) {
+        t_k   = 216.65;
+        p_kpa = 22.63206 * std::exp(-0.1576885 * (h - 11.0));
+    } else if (h <= 32.0) {
+        t_k   = 216.65 + 1.0 * (h - 20.0);
+        p_kpa = 5.474889 * std::pow(t_k / 216.65, -34.16319);
+    } else {
+        t_k   = 228.65 + 2.8 * (h - 32.0);
+        p_kpa = 0.8680187 * std::pow(t_k / 228.65, -12.20114);
+    }
+    const double rho_rel = (p_kpa / 101.325) * (288.15 / t_k);
+    return { h, t_k - 273.15, p_kpa, rho_rel };
+}
+
+/// Turbulent aerodynamic recovery temperature (gamma = 1.4, Pr^(1/3) recovery factor r = 0.89).
+inline double aero_recovery_temp_c(double t_atm_c, double mach) {
+    const double t_k = t_atm_c + 273.15;
+    return t_k * (1.0 + 0.89 * 0.2 * mach * mach) - 273.15;
 }
 
 /// Safe CFL timestep covering both 2D Yee EM propagation (c = 1) and explicit thermal diffusion.
@@ -634,7 +706,9 @@ template <ex::FieldBackend B>
     const typename B::Float *non_pec_v = nullptr,
     const typename B::Float *non_pec_cc = nullptr,
     const typename B::Float *surf_eps_add = nullptr,
-    const typename B::Float *surf_sig_add = nullptr) {
+    const typename B::Float *surf_sig_add = nullptr,
+    const typename B::Float *plasma_wp2_v = nullptr,
+    const typename B::Float *plasma_nu_v = nullptr) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
     using Vec2   = typename B::Vec2;
@@ -698,7 +772,20 @@ template <ex::FieldBackend B>
 
     Float curl_H  = stag.curl_faces_to_vertex(hx_next, hy_next);
     Float gam_e   = (sige_v + pml_v) / eps_v;
-    Float ez_next = ((Scalar(1) - hdt * gam_e) * Ez + (dt_op / eps_v) * (curl_H - jz_total)) /
+    Float jpz_next;
+    const bool use_plasma = ids.has_plasma && (plasma_wp2_v != nullptr) && (plasma_nu_v != nullptr);
+    Float j_tot   = jz_total;
+    if (use_plasma) {
+        // Exact leapfrog-trapezoidal Drude ADE: (Jp^{n+1/2} - Jp^{n-1/2})/dt + nu*(Jp^{n+1/2}+Jp^{n-1/2})/2 = wp^2 * E^n
+        const Float &Jpz = y.field(ids.jp0);
+        Float hdt_nu     = hdt * (*plasma_nu_v);
+        jpz_next         = ((Scalar(1) - hdt_nu) * Jpz + dt_op * (*plasma_wp2_v) * Ez) *
+                           dr::rcp(Scalar(1) + hdt_nu);
+        if (non_pec_v != nullptr)
+            jpz_next = jpz_next * (*non_pec_v);
+        j_tot = j_tot + jpz_next;
+    }
+    Float ez_next = ((Scalar(1) - hdt * gam_e) * Ez + (dt_op / eps_v) * (curl_H - j_tot)) /
                     (Scalar(1) + hdt * gam_e);
     if (non_pec_v != nullptr)
         ez_next = ez_next * (*non_pec_v);
@@ -721,6 +808,8 @@ template <ex::FieldBackend B>
     out.set_field(ids.f1, std::move(hx_next));
     out.set_field(ids.f2, std::move(hy_next));
     out.set_field(ids.temp, std::move(t_next));
+    if (use_plasma)
+        out.set_field(ids.jp0, std::move(jpz_next));
     return out;
 }
 
@@ -748,7 +837,11 @@ template <ex::FieldBackend B>
     const typename B::Float *non_pec_fy = nullptr,
     const typename B::Float *non_pec_cc = nullptr,
     const typename B::Float *surf_eps_add = nullptr,
-    const typename B::Float *surf_sig_add = nullptr) {
+    const typename B::Float *surf_sig_add = nullptr,
+    const typename B::Float *plasma_wp2_fy = nullptr,
+    const typename B::Float *plasma_nu_fy = nullptr,
+    const typename B::Float *plasma_wp2_fx = nullptr,
+    const typename B::Float *plasma_nu_fx = nullptr) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
     using Vec2   = typename B::Vec2;
@@ -799,9 +892,30 @@ template <ex::FieldBackend B>
     Vec2 curl_H    = stag.curl_cell_to_dual_edges(Hz);
     Float gamma_ex = (sig_fy + pml_fy) / eps_fy;
     Float gamma_ey = (sig_fx + pml_fx) / eps_fx;
-    Float ex_next  = ((Scalar(1) - hdt * gamma_ex) * Ex + (dt_op / eps_fy) * curl_H.x()) /
+    Float jpx_next, jpy_next;
+    const bool use_plasma = ids.has_plasma && (plasma_wp2_fy != nullptr) && (plasma_nu_fy != nullptr) &&
+                            (plasma_wp2_fx != nullptr) && (plasma_nu_fx != nullptr);
+    Float rhs_ex = curl_H.x();
+    Float rhs_ey = curl_H.y();
+    if (use_plasma) {
+        const Float &Jpx = y.field(ids.jp0);
+        const Float &Jpy = y.field(ids.jp1);
+        Float hdt_nux    = hdt * (*plasma_nu_fy);
+        Float hdt_nuy    = hdt * (*plasma_nu_fx);
+        jpx_next         = ((Scalar(1) - hdt_nux) * Jpx + dt_op * (*plasma_wp2_fy) * Ex) *
+                           dr::rcp(Scalar(1) + hdt_nux);
+        jpy_next         = ((Scalar(1) - hdt_nuy) * Jpy + dt_op * (*plasma_wp2_fx) * Ey) *
+                           dr::rcp(Scalar(1) + hdt_nuy);
+        if (non_pec_fy != nullptr)
+            jpx_next = jpx_next * (*non_pec_fy);
+        if (non_pec_fx != nullptr)
+            jpy_next = jpy_next * (*non_pec_fx);
+        rhs_ex = rhs_ex - jpx_next;
+        rhs_ey = rhs_ey - jpy_next;
+    }
+    Float ex_next  = ((Scalar(1) - hdt * gamma_ex) * Ex + (dt_op / eps_fy) * rhs_ex) /
                      (Scalar(1) + hdt * gamma_ex);
-    Float ey_next  = ((Scalar(1) - hdt * gamma_ey) * Ey + (dt_op / eps_fx) * curl_H.y()) /
+    Float ey_next  = ((Scalar(1) - hdt * gamma_ey) * Ey + (dt_op / eps_fx) * rhs_ey) /
                      (Scalar(1) + hdt * gamma_ey);
     if (non_pec_fy != nullptr)
         ex_next = ex_next * (*non_pec_fy);
@@ -833,6 +947,10 @@ template <ex::FieldBackend B>
     out.set_field(ids.f1, std::move(ex_next));
     out.set_field(ids.f2, std::move(ey_next));
     out.set_field(ids.temp, std::move(t_next));
+    if (use_plasma) {
+        out.set_field(ids.jp0, std::move(jpx_next));
+        out.set_field(ids.jp1, std::move(jpy_next));
+    }
     return out;
 }
 
@@ -2118,20 +2236,22 @@ template <ex::FieldBackend B>
     const std::filesystem::path vtk_dir   = study_dir / "trajectory_vtk";
     std::filesystem::create_directories(evo_dir);
 
-    constexpr size_t kNumMats = 5;
-    // Void-free Mach 0-4.5 aerospace RF / magnetic / thermal / CTE / mass catalog:
+    constexpr size_t kNumMats = 6;
+    // Void-free Mach 0-4.8 aerospace RF / magnetic / thermal / CTE / mass catalog:
     //   Core (rho = 0 inside coating): Porous_SiO2_Core (solid syntactic ceramic, eps=1.45, kap=6e-4, mass=0.45, Tmax=950 C, CTE=0.55)
     //   0. Porous_Si3N4:     sintered low-index ceramic radome (eps=1.95, sig=0.25, kap=1.6e-3, mass=1.25, Tmax=1200 C, CTE=3.2)
     //   1. Quartz_Polyimide: lighter polymer-matrix radome (eps=2.30, sig=0.30, kap=9.0e-4, mass=1.10, Tmax=300 C, CTE=6.5)
     //   2. SiC_f_SiO2:       intermediate SiC-fiber/silica ceramic matcher (eps=3.60, sig=7.50, kap=2.8e-3, mass=1.85, Tmax=1150 C, CTE=2.8)
     //   3. SiC_CMC:          dense high-loss ceramic absorber & heat spreader (eps=5.80, sig=16.0, kap=5.0e-3, mass=2.50, Tmax=1350 C, CTE=4.2)
-    //   4. NiZn_Ferrite:     magnetic ferrite-elastomer RAM (mu=3.2, sigm=20.0, kap=1.2e-3, mass=4.20, Tmax=210 C, Tc=200 C, CTE=8.5)
+    //   4. Al2O3_SiC:        alumina-SiC nanocomposite CTE-bridge absorber for Ti/Inconel PEC (eps=7.2, sig=14.0, kap=4.2e-3, mass=3.40, Tmax=1300 C, CTE=7.4)
+    //   5. NiZn_Ferrite:     magnetic ferrite-elastomer RAM (mu=3.2, sigm=20.0, kap=1.2e-3, mass=4.20, Tmax=210 C, Tc=200 C, CTE=8.5)
     //   Note: cost_index is a dimensionless relative complexity placeholder (not vendor $/m^2).
     const std::array<MaterialCatalogEntry, kNumMats> catalog {{
         { "Porous_Si3N4",     1.95,  0.25, 1.0,  0.0, 1.6e-3, 1.25, 2.0, 1200.0, 1.0e5, 3.2, { 0.45f, 0.80f, 0.88f } },
         { "Quartz_Polyimide", 2.30,  0.30, 1.0,  0.0, 9.0e-4, 1.10, 1.2,  300.0, 1.0e5, 6.5, { 0.72f, 0.85f, 0.96f } },
         { "SiC_f_SiO2",       3.60,  7.50, 1.0,  0.0, 2.8e-3, 1.85, 2.4, 1150.0, 1.0e5, 2.8, { 0.85f, 0.68f, 0.25f } },
         { "SiC_CMC",          5.80, 16.00, 1.0,  0.0, 5.0e-3, 2.50, 3.0, 1350.0, 1.0e5, 4.2, { 0.85f, 0.42f, 0.14f } },
+        { "Al2O3_SiC",        7.20, 14.00, 1.0,  0.0, 4.2e-3, 3.40, 2.8, 1300.0, 1.0e5, 7.4, { 0.64f, 0.20f, 0.24f } },
         { "NiZn_Ferrite",     7.50,  2.50, 3.2, 20.0, 1.2e-3, 4.20, 4.0,  210.0, 200.0, 8.5, { 0.36f, 0.16f, 0.48f } },
     }};
 
@@ -2352,6 +2472,69 @@ template <ex::FieldBackend B>
     Float rain_sig_add = surf_film_cc * Scalar(3.8);
     dr::eval(rain_eps_add, rain_sig_add);
 
+    // Smooth 4-cell (~0.27 lambda_0) shock/boundary-layer plasma sheath profile strictly upstream of coat_min_x
+    // Peaks ~1.5 cells off the wall (hot shock layer), drops slightly at cooled wall (surface recombination), tapers cleanly to vacuum
+    Float plasma_prof_cc;
+    {
+        auto cxh = B::to_host(cx);
+        std::vector<Scalar> pph(cxh.size(), Scalar(0));
+        for (size_t i = 0; i < cxh.size(); ++i) {
+            double xv = static_cast<double>(cxh[i]);
+            double dist_cells = (coat_min_x - xv) / dx;
+            if (dist_cells > 0.0 && dist_cells <= 4.0) {
+                double z = (dist_cells - 1.5) / 1.15;
+                pph[i]   = static_cast<Scalar>(std::exp(-0.5 * z * z));
+            }
+        }
+        plasma_prof_cc = B::from_host(pph);
+    }
+    Float plasma_prof_v  = stag.cell_to_vertex(plasma_prof_cc);
+    Float plasma_prof_fy = stag.cell_to_fy(plasma_prof_cc);
+    Float plasma_prof_fx = stag.cell_to_fx(plasma_prof_cc);
+    dr::eval(plasma_prof_cc, plasma_prof_v, plasma_prof_fy, plasma_prof_fx);
+
+    struct PlasmaSheathFields {
+        bool active = false;
+        Float wp2_v, nu_v;
+        Float wp2_fy, nu_fy;
+        Float wp2_fx, nu_fx;
+    };
+    const double omega0_rad = 2.0 * std::numbers::pi * detail::kCarrierFreq;
+    auto build_plasma_sheath = [&](double fp_f0, double nu_w0) -> PlasmaSheathFields {
+        PlasmaSheathFields ps;
+        if (fp_f0 <= 1e-6)
+            return ps;
+        ps.active       = true;
+        const Scalar wp2_s = static_cast<Scalar>((fp_f0 * omega0_rad) * (fp_f0 * omega0_rad));
+        const Scalar nu_s  = static_cast<Scalar>(nu_w0 * omega0_rad);
+        ps.wp2_v        = plasma_prof_v  * wp2_s;
+        ps.wp2_fy       = plasma_prof_fy * wp2_s;
+        ps.wp2_fx       = plasma_prof_fx * wp2_s;
+        ps.nu_v         = B::full(nu_s, n_cells);
+        ps.nu_fy        = B::full(nu_s, n_cells);
+        ps.nu_fx        = B::full(nu_s, n_cells);
+        dr::eval(ps.wp2_v, ps.wp2_fy, ps.wp2_fx, ps.nu_v, ps.nu_fy, ps.nu_fx);
+        return ps;
+    };
+    // Stratospheric Mach 3.5 (25 km) collisional plasma sheath used during --plasma-robust training
+    PlasmaSheathFields train_plasma = build_plasma_sheath(0.35, 0.20);
+
+    // Layer indices for differentiable right-end PEC bondline & inter-ply CTE grading penalty
+    UInt32 back_layer_idx;
+    UInt32 ply_lo_idx, ply_hi_idx;
+    {
+        uint32_t bl = static_cast<uint32_t>(n_layers - 1);
+        back_layer_idx = dr::load<UInt32>(&bl, 1);
+        std::vector<uint32_t> lo_v(n_layers - 1), hi_v(n_layers - 1);
+        for (size_t l = 0; l + 1 < n_layers; ++l) {
+            lo_v[l] = static_cast<uint32_t>(l);
+            hi_v[l] = static_cast<uint32_t>(l + 1);
+        }
+        ply_lo_idx = dr::load<UInt32>(lo_v.data(), lo_v.size());
+        ply_hi_idx = dr::load<UInt32>(hi_v.data(), hi_v.size());
+        dr::eval(back_layer_idx, ply_lo_idx, ply_hi_idx);
+    }
+
     Float non_pec_v  = dr::select(vx < Scalar(coat_max_x), Float(Scalar(1)), Float(Scalar(0)));
     Float non_pec_cc = dr::select(cx < Scalar(coat_max_x), Float(Scalar(1)), Float(Scalar(0)));
     Float non_pec_fx = dr::select(stag.fx_x() < Scalar(coat_max_x), Float(Scalar(1)), Float(Scalar(0)));
@@ -2398,8 +2581,8 @@ template <ex::FieldBackend B>
 
     detail::CoupledMaterialParams mat {};
     mat.kappa_solid = max_kappa; // guarantees thermal CFL covers the highest-kappa catalog material
-    const auto [tm_schema, tm_ids] = detail::make_tm_schema(n_cells);
-    const auto [te_schema, te_ids] = detail::make_te_schema(n_cells);
+    const auto [tm_schema, tm_ids] = detail::make_tm_plasma_schema(n_cells);
+    const auto [te_schema, te_ids] = detail::make_te_plasma_schema(n_cells);
     const double dt_d              = detail::compute_safe_dt(dx, dy, mat);
     const Scalar dt_s              = static_cast<Scalar>(dt_d);
     const double t_total           = dt_d * static_cast<double>(cfg.steps);
@@ -2611,12 +2794,25 @@ template <ex::FieldBackend B>
         return k_base + w_k * (k_sol - k_base);
     };
 
-    auto apply_aero_L = [&](const Float &u_tile, const Float &kap_tile) -> Float {
+    auto apply_aero_L_h = [&](const Float &u_tile, const Float &kap_tile, double h_aero_val) -> Float {
         Float k_fx = tile_stag.cell_to_fx_harmonic(kap_tile) * aero_inner_fx;
         Float k_fy = tile_stag.cell_to_fy_harmonic(kap_tile) * aero_inner_fy;
         typename B::Vec2 g_u = tile_stag.grad_cell_to_faces(u_tile);
         Float diff = -tile_stag.div_faces_to_cell(k_fx * g_u.x(), k_fy * g_u.y());
-        return diff + front_robin_c * u_tile + pin_bc_c * u_tile;
+        Float f_rob = front_bc_mask * static_cast<Scalar>(h_aero_val / dx);
+        return diff + f_rob * u_tile + pin_bc_c * u_tile;
+    };
+
+    auto apply_aero_L = [&](const Float &u_tile, const Float &kap_tile) -> Float {
+        return apply_aero_L_h(u_tile, kap_tile, cfg.h_aero_conv);
+    };
+
+    auto solve_aero_u1_h = [&](const Float &kap_tile_det, double h_aero_val) -> Float {
+        auto mv  = [&](const Float &v) -> Float { return apply_aero_L_h(v, kap_tile_det, h_aero_val); };
+        Float rh = front_bc_mask * static_cast<Scalar>(h_aero_val / dx);
+        Float u1 = ex::solve_linear_adjoint<B>(mv, rh, true, aero_cg_cfg).solution;
+        dr::eval(u1);
+        return u1;
     };
 
     auto solve_aero_u1 = [&](const Float &kap_tile_det) -> Float {
@@ -2679,8 +2875,10 @@ template <ex::FieldBackend B>
                                   const std::array<Float, kNumMats> &w_l_det,
                                   const Float *coat_override = nullptr,
                                   const Float *surf_eps = nullptr,
-                                  const Float *surf_sig = nullptr) -> CaseEval {
+                                  const Float *surf_sig = nullptr,
+                                  const PlasmaSheathFields *plasma = nullptr) -> CaseEval {
         const Float &active_coat = (coat_override != nullptr) ? (*coat_override) : coat_win_cc;
+        const bool p_on          = (plasma != nullptr && plasma->active);
         Float rho_leaf   = dr::detach(rho_full_det);
         Float eps_leaf   = dr::detach(eps_l_det);
         Float sige_leaf  = dr::detach(sige_l_det);
@@ -2715,11 +2913,14 @@ template <ex::FieldBackend B>
                        ? detail::step_coupled_te_magnetic_thermal<B>(
                              ys, dt, stag, pml_cc, pml_fx, pml_fy, rho_leaf, active_coat,
                              eps_cc, sige_cc, mu_cc, sigm_cc, kap_cc, taero_leaf, src, te_ids, mat,
-                             &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig)
+                             &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig,
+                             p_on ? &plasma->wp2_fy : nullptr, p_on ? &plasma->nu_fy : nullptr,
+                             p_on ? &plasma->wp2_fx : nullptr, p_on ? &plasma->nu_fx : nullptr)
                        : detail::step_coupled_tm_magnetic_thermal<B>(
                              ys, dt, stag, pml_fx, pml_fy, pml_v, rho_leaf, active_coat,
                              eps_cc, sige_cc, mu_cc, sigm_cc, kap_cc, taero_leaf, src, tm_ids, mat,
-                             &non_pec_v, &non_pec_cc, surf_eps, surf_sig);
+                             &non_pec_v, &non_pec_cc, surf_eps, surf_sig,
+                             p_on ? &plasma->wp2_v : nullptr, p_on ? &plasma->nu_v : nullptr);
         };
         auto dt_fn = [&](const ex::SimulationState<B> &, Scalar) -> Scalar { return dt_s; };
 
@@ -2797,7 +2998,7 @@ template <ex::FieldBackend B>
 
     std::ofstream hist_csv(study_dir / "study3_layer_history.csv", std::ios::trunc);
     EXIGENCE_CHECK(hist_csv.is_open(), "Failed to open study3_layer_history.csv");
-    hist_csv << "epoch,layer,p_si3n4,p_quartz,p_sicf,p_sic,p_ferrite\n" << std::setprecision(6);
+    hist_csv << "epoch,layer,p_si3n4,p_quartz,p_sicf,p_sic,p_al2o3sic,p_ferrite\n" << std::setprecision(6);
 
     Study3Summary summary;
     summary.design_dofs = ds.total_dofs();
@@ -2859,14 +3060,15 @@ template <ex::FieldBackend B>
                 wh[k] = B::to_host(w_l_det[k]);
             for (size_t l = 0; l < n_layers; ++l) {
                 hist_csv << ep << "," << l << "," << wh[0][l] << "," << wh[1][l]
-                         << "," << wh[2][l] << "," << wh[3][l] << "," << wh[4][l] << "\n";
+                         << "," << wh[2][l] << "," << wh[3][l] << "," << wh[4][l] << "," << wh[5][l] << "\n";
             }
         }
 
-        // 2. Checkpointed physics adjoints across 9 (or 11 with --weather-ablation) branches:
+        // 2. Checkpointed physics adjoints across 9 (+2 weather/ablation, +1 stratospheric plasma) branches:
         //    Hot nominal: TM 0, TM 30, TM 45, TE 0, TE 45 + Cool cruise: TM 0
         //    Tolerance & operational robustness: eroded TM 0, dilated TM 0, eroded TM 45
         //      + (optional) 2-cell front-ablated TM 0 (hot) + freshwater rain film TM 0 (cool)
+        //      + (optional) stratospheric Mach 3.5 ionized plasma sheath TM 0 (hot, fp/f0=0.35, nu/w0=0.20)
         auto ev_tm0   = eval_case_and_grad(cases[0], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
         auto ev_tm30  = eval_case_and_grad(cases[1], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
         auto ev_tm45  = eval_case_and_grad(cases[2], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
@@ -2877,14 +3079,19 @@ template <ex::FieldBackend B>
         auto ev_dil   = eval_case_and_grad(cases[0], rd_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
         auto ev_ero45 = eval_case_and_grad(cases[2], re_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, taero_hot_det,  w_l_det);
 
-        CaseEval ev_abl2 {}, ev_rain {};
+        CaseEval ev_abl2 {}, ev_rain {}, ev_plasma {};
         Float rn_abl2_det = rn_full_det * abl2_coat_cc;
+        Float ta_abl2_det = taero_hot_det * abl2_coat_cc;
         if (cfg.weather_ablation) {
-            dr::eval(rn_abl2_det);
+            dr::eval(rn_abl2_det, ta_abl2_det);
             ev_abl2 = eval_case_and_grad(cases[0], rn_abl2_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det,
-                                         taero_hot_det * abl2_coat_cc, w_l_det, &abl2_coat_cc);
+                                         ta_abl2_det, w_l_det, &abl2_coat_cc);
             ev_rain = eval_case_and_grad(cases[0], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det,
                                          taero_cool_det, w_l_det, nullptr, &rain_eps_add, &rain_sig_add);
+        }
+        if (cfg.plasma_robust) {
+            ev_plasma = eval_case_and_grad(cases[0], rn_full_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det,
+                                           taero_hot_det, w_l_det, nullptr, nullptr, nullptr, &train_plasma);
         }
 
         const double alpha = cfg.robust_alpha;
@@ -2899,9 +3106,13 @@ template <ex::FieldBackend B>
         const double L_ang = m_ang + std::log(s_ang / 6.0) / alpha;
 
         std::vector<double> rob_l { ev_ero.loss, ev_tm0.loss, ev_dil.loss, ev_ero45.loss };
+        size_t idx_abl2 = 0, idx_rain = 0, idx_plasma = 0;
         if (cfg.weather_ablation) {
-            rob_l.push_back(ev_abl2.loss);
-            rob_l.push_back(ev_rain.loss);
+            idx_abl2 = rob_l.size(); rob_l.push_back(ev_abl2.loss);
+            idx_rain = rob_l.size(); rob_l.push_back(ev_rain.loss);
+        }
+        if (cfg.plasma_robust) {
+            idx_plasma = rob_l.size(); rob_l.push_back(ev_plasma.loss);
         }
         const double m_rob = *std::max_element(rob_l.begin(), rob_l.end());
         std::vector<double> w_rob(rob_l.size(), 0.0);
@@ -2916,17 +3127,18 @@ template <ex::FieldBackend B>
         const double w_r_tot = 0.38;
         const double L_phys  = w_a_tot * L_ang + w_r_tot * L_rob;
 
-        const Scalar c_tm0   = static_cast<Scalar>(w_a_tot * (w_ang[0] / s_ang) + w_r_tot * (w_rob[1] / s_rob));
-        const Scalar c_tm30  = static_cast<Scalar>(w_a_tot * (w_ang[1] / s_ang));
-        const Scalar c_tm45  = static_cast<Scalar>(w_a_tot * (w_ang[2] / s_ang));
-        const Scalar c_te0   = static_cast<Scalar>(w_a_tot * (w_ang[3] / s_ang));
-        const Scalar c_te45  = static_cast<Scalar>(w_a_tot * (w_ang[4] / s_ang));
-        const Scalar c_cool  = static_cast<Scalar>(w_a_tot * (w_ang[5] / s_ang));
-        const Scalar c_ero   = static_cast<Scalar>(w_r_tot * (w_rob[0] / s_rob));
-        const Scalar c_dil   = static_cast<Scalar>(w_r_tot * (w_rob[2] / s_rob));
-        const Scalar c_ero45 = static_cast<Scalar>(w_r_tot * (w_rob[3] / s_rob));
-        const Scalar c_abl2  = cfg.weather_ablation ? static_cast<Scalar>(w_r_tot * (w_rob[4] / s_rob)) : Scalar(0);
-        const Scalar c_rain  = cfg.weather_ablation ? static_cast<Scalar>(w_r_tot * (w_rob[5] / s_rob)) : Scalar(0);
+        const Scalar c_tm0    = static_cast<Scalar>(w_a_tot * (w_ang[0] / s_ang) + w_r_tot * (w_rob[1] / s_rob));
+        const Scalar c_tm30   = static_cast<Scalar>(w_a_tot * (w_ang[1] / s_ang));
+        const Scalar c_tm45   = static_cast<Scalar>(w_a_tot * (w_ang[2] / s_ang));
+        const Scalar c_te0    = static_cast<Scalar>(w_a_tot * (w_ang[3] / s_ang));
+        const Scalar c_te45   = static_cast<Scalar>(w_a_tot * (w_ang[4] / s_ang));
+        const Scalar c_cool   = static_cast<Scalar>(w_a_tot * (w_ang[5] / s_ang));
+        const Scalar c_ero    = static_cast<Scalar>(w_r_tot * (w_rob[0] / s_rob));
+        const Scalar c_dil    = static_cast<Scalar>(w_r_tot * (w_rob[2] / s_rob));
+        const Scalar c_ero45  = static_cast<Scalar>(w_r_tot * (w_rob[3] / s_rob));
+        const Scalar c_abl2   = cfg.weather_ablation ? static_cast<Scalar>(w_r_tot * (w_rob[idx_abl2] / s_rob)) : Scalar(0);
+        const Scalar c_rain   = cfg.weather_ablation ? static_cast<Scalar>(w_r_tot * (w_rob[idx_rain] / s_rob)) : Scalar(0);
+        const Scalar c_plasma = cfg.plasma_robust    ? static_cast<Scalar>(w_r_tot * (w_rob[idx_plasma] / s_rob)) : Scalar(0);
 
         std::vector<const CaseEval *> all_ev {
             &ev_tm0, &ev_tm30, &ev_tm45, &ev_te0, &ev_te45, &ev_cool, &ev_ero, &ev_dil, &ev_ero45
@@ -2939,11 +3151,28 @@ template <ex::FieldBackend B>
             t_rec_hot - t_back_hot, t_rec_hot - t_back_hot, t_rec_cool - t_back_cool,
             t_rec_hot - t_back_hot, t_rec_hot - t_back_hot, t_rec_hot - t_back_hot
         };
+        std::vector<const Float *> all_rho {
+            &rn_full_det, &rn_full_det, &rn_full_det, &rn_full_det, &rn_full_det,
+            &rn_full_det, &re_full_det, &rd_full_det, &re_full_det
+        };
+        std::vector<const Float *> all_ta {
+            &taero_hot_det, &taero_hot_det, &taero_hot_det, &taero_hot_det, &taero_hot_det,
+            &taero_cool_det, &taero_hot_det, &taero_hot_det, &taero_hot_det
+        };
         if (cfg.weather_ablation) {
             all_ev.push_back(&ev_abl2);       all_ev.push_back(&ev_rain);
             all_c.push_back(c_abl2);          all_c.push_back(c_rain);
             all_dt_drive.push_back(t_rec_hot - t_back_hot);
             all_dt_drive.push_back(t_rec_cool - t_back_cool);
+            all_rho.push_back(&rn_abl2_det);  all_rho.push_back(&rn_full_det);
+            all_ta.push_back(&ta_abl2_det);   all_ta.push_back(&taero_cool_det);
+        }
+        if (cfg.plasma_robust) {
+            all_ev.push_back(&ev_plasma);
+            all_c.push_back(c_plasma);
+            all_dt_drive.push_back(t_rec_hot - t_back_hot);
+            all_rho.push_back(&rn_full_det);
+            all_ta.push_back(&taero_hot_det);
         }
 
         Float g_nom_full = c_tm0 * ev_tm0.grad_rho_full + c_tm30 * ev_tm30.grad_rho_full +
@@ -2952,6 +3181,9 @@ template <ex::FieldBackend B>
         if (cfg.weather_ablation) {
             g_nom_full = g_nom_full + c_abl2 * (ev_abl2.grad_rho_full * abl2_coat_cc) +
                          c_rain * ev_rain.grad_rho_full;
+        }
+        if (cfg.plasma_robust) {
+            g_nom_full = g_nom_full + c_plasma * ev_plasma.grad_rho_full;
         }
         Float g_ero_full = c_ero * ev_ero.grad_rho_full + c_ero45 * ev_ero45.grad_rho_full;
         Float g_dil_full = c_dil * ev_dil.grad_rho_full;
@@ -3036,15 +3268,21 @@ template <ex::FieldBackend B>
                       w_disc * disc_pen + w_mass_lin * areal_mass + w_mass_cap * (mass_exc * mass_exc) +
                       w_cost * areal_cost;
 
+        // Differentiable right-end PEC bondline & inter-ply thermo-elastic CTE compatibility regularization
+        if (cfg.cte_weight > 0.0) {
+            Float cte_l    = ex::mix_material_property<B>(std::span<const Float>(w_l_att), std::span<const Scalar>(cte_cat));
+            Float cte_back = dr::gather<Float>(cte_l, back_layer_idx);
+            Float d_pec    = (cte_back - static_cast<Scalar>(cfg.target_pec_cte)) * Scalar(0.25);
+            Float d_ply    = (dr::gather<Float>(cte_l, ply_hi_idx) - dr::gather<Float>(cte_l, ply_lo_idx)) * Scalar(0.25);
+            Float cte_pen  = d_pec * d_pec + Scalar(0.35) * dr::mean(d_ply * d_ply);
+            reg_l          = reg_l + static_cast<Scalar>(cfg.cte_weight) * cte_pen;
+        }
+
         // Exact explicit d(L_th)/d(w_l) holding detached (rho, T_phys) fixed (avoids double-counting FDTD grads)
         Float th_w_surr = B::zeros(1);
         for (size_t b = 0; b < all_ev.size(); ++b) {
-            const Float &rho_b = (b == 6 || b == 8) ? re_full_det
-                                                    : ((b == 7) ? rd_full_det
-                                                                : ((b == 9) ? rn_abl2_det : rn_full_det));
-            const Float &ta_b  = (b == 5 || b == 10) ? taero_cool_det : taero_hot_det;
             th_w_surr = th_w_surr + all_c[b] *
-                        eval_thermal_violation_loss(rho_b, ta_b + all_ev[b]->t_em_final, w_l_att);
+                        eval_thermal_violation_loss(*all_rho[b], *all_ta[b] + all_ev[b]->t_em_final, w_l_att);
         }
 
         // Exact steady-state aero-thermal IFT surrogate: -lam_th^T L(kap_tile_att) u1_det
@@ -3238,9 +3476,11 @@ template <ex::FieldBackend B>
                                  double *out_peak_e = nullptr,
                                  const Float *coat_override = nullptr,
                                  const Float *surf_eps = nullptr,
-                                 const Float *surf_sig = nullptr) -> std::pair<double, double> {
+                                 const Float *surf_sig = nullptr,
+                                 const PlasmaSheathFields *plasma = nullptr) -> std::pair<double, double> {
         dr::suspend_grad<Float> no_grad;
         const Float &active_coat = (coat_override != nullptr) ? (*coat_override) : coat_win_cc;
+        const bool p_on          = (plasma != nullptr && plasma->active);
         const auto &ids_c = c.is_te ? te_ids : tm_ids;
         const auto &rx_id = c.is_te ? rx_idx_te : rx_idx_tm;
         const Scalar rx_n = c.is_te ? rx_norm_te : rx_norm_tm;
@@ -3281,11 +3521,14 @@ template <ex::FieldBackend B>
                     ? detail::step_coupled_te_magnetic_thermal<B>(
                           y, dt_s, stag, pml_cc, pml_fx, pml_fy, rho_eval, active_coat,
                           eps_eval, sige_eval, mu_eval, sigm_eval, kap_eval, taero_eval, src, te_ids, mat,
-                          &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig)
+                          &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig,
+                          p_on ? &plasma->wp2_fy : nullptr, p_on ? &plasma->nu_fy : nullptr,
+                          p_on ? &plasma->wp2_fx : nullptr, p_on ? &plasma->nu_fx : nullptr)
                     : detail::step_coupled_tm_magnetic_thermal<B>(
                           y, dt_s, stag, pml_fx, pml_fy, pml_v, rho_eval, active_coat,
                           eps_eval, sige_eval, mu_eval, sigm_eval, kap_eval, taero_eval, src, tm_ids, mat,
-                          &non_pec_v, &non_pec_cc, surf_eps, surf_sig);
+                          &non_pec_v, &non_pec_cc, surf_eps, surf_sig,
+                          p_on ? &plasma->wp2_v : nullptr, p_on ? &plasma->nu_v : nullptr);
             y.eval();
             if (out_peak_e != nullptr) {
                 Float em = dr::max(dr::abs(y.field(ids_c.f0)) * coat_win_cc);
@@ -3393,7 +3636,7 @@ template <ex::FieldBackend B>
         std::ofstream lcsv(study_dir / "study3_layers.csv", std::ios::trunc);
         EXIGENCE_CHECK(lcsv.is_open(), "Failed to open study3_layers.csv");
         lcsv << "layer,x_min,x_max,material,eps_r,sigma,mu_r,sigma_m,kappa,mass_index,cost_index,"
-             << "t_max_c,t_curie_c,cte_ppm,fill_frac,peak_temp_c,p_si3n4,p_quartz,p_sicf,p_sic,p_ferrite\n"
+             << "t_max_c,t_curie_c,cte_ppm,fill_frac,peak_temp_c,p_si3n4,p_quartz,p_sicf,p_sic,p_al2o3sic,p_ferrite\n"
              << std::setprecision(8);
         for (size_t l = 0; l < n_layers; ++l) {
             const auto &m = catalog[layer_winner[l]];
@@ -3405,7 +3648,8 @@ template <ex::FieldBackend B>
                  << "," << m.t_max_c << "," << m.t_curie_c << "," << m.cte_ppm
                  << "," << ffrac << "," << layer_tpk[l]
                  << "," << layer_probs[l][0] << "," << layer_probs[l][1]
-                 << "," << layer_probs[l][2] << "," << layer_probs[l][3] << "," << layer_probs[l][4] << "\n";
+                 << "," << layer_probs[l][2] << "," << layer_probs[l][3]
+                 << "," << layer_probs[l][4] << "," << layer_probs[l][5] << "\n";
         }
     }
 
@@ -3452,7 +3696,7 @@ template <ex::FieldBackend B>
     // 7. Thermal & Curie-cliff flight-envelope sweep (T_rec = 25 -> 450 C) + High-Amplitude HPM stress audit
     {
         // Ferrite control stack on identical geometry: [Quartz_Polyimide | SiC_f_SiO2 | NiZn_Ferrite x ...]
-        std::vector<size_t> ctrl_layers(n_layers, 4);
+        std::vector<size_t> ctrl_layers(n_layers, kNumMats - 1);
         ctrl_layers[0] = 1;
         if (n_layers >= 3) ctrl_layers[1] = 2;
         std::vector<Scalar> ce(n_layers), cs(n_layers), cm(n_layers), csm(n_layers), ck(n_layers);
@@ -3612,6 +3856,174 @@ template <ex::FieldBackend B>
         run_wa("dirty_mud_soot", "weather",  3.0, rn_f, coat_win_cc, ta_cool_f,   3.0, 6.0); // 0.4 mm wet mud + jet soot
         run_wa("wet_salt",       "weather",  4.0, rn_f, coat_win_cc, ta_cool_f,   5.6, 9.5); // 0.20 mm maritime seawater
         wa_csv.close();
+
+        // 9. US Standard Atmosphere (0-42 km) + High-Altitude Collisional Drude Plasma Boundary-Layer Audit
+        {
+            std::ofstream atm_csv(study_dir / "study3_atmosphere_plasma_audit.csv", std::ios::trunc);
+            EXIGENCE_CHECK(atm_csv.is_open(), "Failed to open study3_atmosphere_plasma_audit.csv");
+            atm_csv << "category,label,alt_km,mach,t_atm_c,p_kpa,rho_rel,dp_burst_kpa,t_rec_c,t_back_c,"
+                    << "h_aero,fp_f0,nu_w0,case,absorption,peak_temp_c,max_viol_c\n"
+                    << std::setprecision(6);
+
+            std::vector<Scalar> tm_opt_vec(n_layers);
+            for (size_t l = 0; l < n_layers; ++l)
+                tm_opt_vec[l] = tmax_cat[layer_winner[l]];
+            Float tmax_opt_cc = dr::gather<Float>(B::from_host(tm_opt_vec), cell_layer_idx);
+            dr::eval(tmax_opt_cc);
+
+            struct FlightLayerPoint {
+                const char *label;
+                double alt_km;
+                double mach;
+                double t_back_c;
+                double fp_f0;
+                double nu_w0;
+            };
+            const std::array<FlightLayerPoint, 5> flight_pts {{
+                { "0km_SeaLevel_M0.8",      0.0, 0.8,  35.0, 0.00, 1.00 },
+                { "3km_Troposphere_M1.6",   3.0, 1.6,  75.0, 0.00, 0.85 },
+                { "11km_Tropopause_M2.4",  11.0, 2.4, 100.0, 0.05, 0.80 },
+                { "25km_Stratosphere_M3.5",25.0, 3.5, 210.0, 0.35, 0.20 },
+                { "42km_Stratopause_M4.8", 42.0, 4.8, 320.0, 0.65, 0.04 },
+            }};
+            // Anchor h_aero scaling so 25 km, M=3.5 (rho_rel=0.03270) equals cfg.h_aero_conv
+            const double rho_ref_25km = detail::isa_standard_atmosphere(25.0).rho_rel;
+            const std::array<size_t, 3> probe_cases { 0, 2, 3 }; // TM 0, TM 45, TE 0
+
+            for (const auto &fp : flight_pts) {
+                auto isa        = detail::isa_standard_atmosphere(fp.alt_km);
+                double t_rec_c  = detail::aero_recovery_temp_c(isa.t_atm_c, fp.mach);
+                double dp_kpa   = std::max(0.0, 101.325 - isa.p_kpa);
+                // Turbulent convective coeff scales ~ sqrt(rho) * M^1.2 (capped to keep low-alt laminar/turbulent realistic)
+                double h_alt    = std::clamp(
+                    cfg.h_aero_conv * std::sqrt(isa.rho_rel / std::max(1e-9, rho_ref_25km)) *
+                        std::pow(fp.mach / 3.5, 1.2),
+                    0.003, 0.060);
+                Float u1_alt    = solve_aero_u1_h(kap_tile_f, h_alt);
+                Float ta_alt    = build_t_aero_full(u1_alt, t_rec_c, fp.t_back_c);
+                dr::eval(ta_alt);
+                auto ps         = build_plasma_sheath(fp.fp_f0, fp.nu_w0);
+
+                for (size_t ci : probe_cases) {
+                    ex::SimulationState<B> yf_c = cases[ci].is_te ? y0_te.detach() : y0_tm.detach();
+                    auto [ab, tp] = run_eval_detached(
+                        cases[ci], rn_f, eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc, ta_alt,
+                        nullptr, nullptr, &yf_c, nullptr, 1.0, nullptr, nullptr, nullptr, nullptr,
+                        ps.active ? &ps : nullptr);
+                    const auto &ids_c = cases[ci].is_te ? te_ids : tm_ids;
+                    Float t_tot_a     = (ta_alt + yf_c.field(ids_c.temp)) * coat_win_cc;
+                    Float v_a         = dr::max(rn_f * dr::maximum(Float(Scalar(0)), t_tot_a - tmax_opt_cc));
+                    dr::eval(v_a);
+                    atm_csv << "altitude," << fp.label << "," << fp.alt_km << "," << fp.mach << ","
+                            << isa.t_atm_c << "," << isa.p_kpa << "," << isa.rho_rel << "," << dp_kpa << ","
+                            << t_rec_c << "," << fp.t_back_c << "," << h_alt << "," << fp.fp_f0 << ","
+                            << fp.nu_w0 << "," << cases[ci].name << "," << ab << "," << tp << ","
+                            << static_cast<double>(v_a[0]) << "\n";
+                }
+            }
+
+            // Dedicated ADE-FDTD Drude Plasma Density Sweep (fp/f0 = 0.0 -> 1.0) in collisional vs rarefied regimes
+            const std::array<std::pair<const char *, double>, 2> p_regimes {{
+                { "plasma_collisional", 0.25 }, // ~25 km stratosphere collisional plasma
+                { "plasma_rarefied",    0.04 }, // ~42 km upper stratosphere low-collision plasma
+            }};
+            for (const auto &[rname, nu_r] : p_regimes) {
+                for (double fp_r : { 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 }) {
+                    auto ps = build_plasma_sheath(fp_r, nu_r);
+                    std::ostringstream lbl;
+                    lbl << rname << "_fp" << std::fixed << std::setprecision(1) << fp_r;
+                    for (size_t ci : probe_cases) {
+                        auto [ab, tp] = run_eval_detached(
+                            cases[ci], rn_f, eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc,
+                            taero_hot_f, nullptr, nullptr, nullptr, nullptr, 1.0, nullptr, nullptr, nullptr,
+                            nullptr, ps.active ? &ps : nullptr);
+                        atm_csv << rname << "," << lbl.str() << "," << (nu_r > 0.1 ? 25.0 : 42.0) << ",3.5,"
+                                << -51.5 << "," << (nu_r > 0.1 ? 2.55 : 0.22) << ",0.0327,98.78,"
+                                << t_rec_hot << "," << t_back_hot << "," << cfg.h_aero_conv << ","
+                                << fp_r << "," << nu_r << "," << cases[ci].name << "," << ab << "," << tp << ",0\n";
+                    }
+                }
+            }
+            atm_csv.close();
+        }
+
+        // 10. Right-End PEC Backplate Metal Adhesion & Thermo-Elastic CTE Compatibility Audit
+        //     Compares converged back-layer ceramic vs SiC_CMC baseline across 4 real aerospace PEC substrates
+        //     using textbook linear CTE, Volkersen 1D shear-lag bondline stress, and substrate thermal ceilings.
+        {
+            struct PecSubstrate {
+                const char *name;
+                double cte_ppm;         ///< Linear CTE (ppm/K, handbook)
+                double e_sub_gpa;       ///< Substrate Young's modulus (GPa)
+                double tmax_c;          ///< Max continuous structural service temperature (deg C)
+                double density_gcc;     ///< Density (g/cm^3)
+                double e_bond_eff_gpa;  ///< Effective bond interlayer modulus (GPa: silicone 2.5 vs ceramic braze 25-30)
+                double tau_allow_mpa;   ///< Allowable bondline shear strength (MPa)
+                double t_bond_max_c;    ///< Adhesive / braze temperature ceiling (deg C)
+                const char *bond_method;
+            };
+            const std::array<PecSubstrate, 4> metals {{
+                { "Al_7075_T6",      23.6,  71.7,  150.0, 2.81,  2.5, 22.0,  180.0, "Silicone/epoxy compliant RAM adhesive" },
+                { "Ti_6Al_4V",        8.6, 114.0,  425.0, 4.43, 25.0, 45.0,  500.0, "Active Ti-ceramic braze / compliant foil" },
+                { "Inconel_718",     13.0, 200.0,  650.0, 8.19, 28.0, 55.0,  700.0, "Ni-superalloy active braze + strain pad" },
+                { "Metallized_CSiC",  3.0, 180.0, 1200.0, 2.10, 30.0, 50.0, 1100.0, "Co-sintered C/SiC + metallic PEC mesh" },
+            }};
+            struct ThermalRegime {
+                const char *name;
+                double t_back_c;
+            };
+            const std::array<ThermalRegime, 3> regimes {{
+                { "subsonic_0km_T35C",   35.0 },
+                { "mach35_25km_T210C",  210.0 },
+                { "mach48_42km_T320C",  320.0 },
+            }};
+
+            std::ofstream pec_csv(study_dir / "study3_pec_adhesion_audit.csv", std::ios::trunc);
+            EXIGENCE_CHECK(pec_csv.is_open(), "Failed to open study3_pec_adhesion_audit.csv");
+            pec_csv << "design,metal,regime,back_ply_mat,ply_cte_ppm,metal_cte_ppm,delta_cte_ppm,"
+                    << "t_back_c,dt_cycle_k,mismatch_strain_ppm,shear_stress_mpa,tau_allow_mpa,"
+                    << "safety_factor,metal_tmax_c,thermal_margin_c,density_gcc,status,bond_method\n"
+                    << std::setprecision(6);
+
+            const auto &opt_back = catalog[layer_winner[n_layers - 1]];
+            const auto &sic_back = catalog[3]; // SiC_CMC v8 baseline (CTE = 4.2 ppm/K)
+            const std::array<std::pair<const char *, const MaterialCatalogEntry *>, 2> designs {{
+                { "optimized_v9",     &opt_back },
+                { "sic_cmc_baseline", &sic_back },
+            }};
+            constexpr double kNuBond = 0.30;
+            constexpr double kEtaLag = 3.0; // Volkersen tile-edge shear-lag factor sqrt(t_coat / t_bond)
+
+            for (const auto &[dname, ply] : designs) {
+                for (const auto &m : metals) {
+                    for (const auto &reg : regimes) {
+                        const double dt_cyc     = std::max(15.0, reg.t_back_c - 20.0);
+                        const double d_cte      = std::abs(ply->cte_ppm - m.cte_ppm);
+                        const double eps_ppm    = d_cte * dt_cyc;
+                        const double g_eff_mpa  = (m.e_bond_eff_gpa * 1000.0) / (2.0 * (1.0 + kNuBond));
+                        const double tau_mpa    = g_eff_mpa * (eps_ppm * 1e-6) * kEtaLag;
+                        const double sf         = m.tau_allow_mpa / std::max(1e-6, tau_mpa);
+                        const double t_lim_eff  = std::min(m.tmax_c, m.t_bond_max_c);
+                        const double t_margin   = t_lim_eff - reg.t_back_c;
+                        const char *status      = "PASS";
+                        if (t_margin < 0.0)
+                            status = "THERMAL_FAIL";
+                        else if (sf < 1.0)
+                            status = "BOND_FAIL";
+                        else if (sf < 1.5)
+                            status = "MARGINAL";
+
+                        pec_csv << dname << "," << m.name << "," << reg.name << "," << ply->name << ","
+                                << ply->cte_ppm << "," << m.cte_ppm << "," << d_cte << ","
+                                << reg.t_back_c << "," << dt_cyc << "," << eps_ppm << ","
+                                << tau_mpa << "," << m.tau_allow_mpa << "," << sf << ","
+                                << m.tmax_c << "," << t_margin << "," << m.density_gcc << ","
+                                << status << "," << m.bond_method << "\n";
+                    }
+                }
+            }
+            pec_csv.close();
+        }
     }
 
     (void) ex::write_snapshot<B>(
