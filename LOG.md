@@ -264,3 +264,56 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 ### Open observations / items for next iteration (v6)
 1. **Structural birefringence on `TE 0 deg` near `f0` (`-4.05 dB` dip in absorption):** The straight horizontal `Carbon_Epoxy` honeycomb walls in Layers 1–2 give strong `TM` (`E_z` parallel to walls) matching (`91.7%`) but create a narrow impedance mismatch around `0.98 f0` for `TE 0 deg` (`E_y` perpendicular to walls, `84.2%`). Adding a `TE 30 deg` branch or tuning the smooth-max `robust_alpha` / increasing coating thickness slightly (`0.24 L -> 0.30 L`, `5` plies) can flatten the `TE 0 deg` cavity ripple and push `TM 45 deg` past `85%`.
 2. **Real-world physical frequency/material mapping or 3D unit-cell step:** With `23k` cells using only `106 MiB` VRAM (`< 2%` of the 6 GiB GPU) and `236 MiB` RAM, the next practical leap can either calibrate the catalog directly to physical X-band (`8-12 GHz`) complex permittivity/permeability datasheets (`mm`, `W/mK`, `kg/m^2`, `$/m^2`) or prototype a periodic 3D single-unit-cell (`Bloch/Floquet`) metasurface tile where `TM` and `TE` unify into true 3D polarization-independent (`C4`-symmetric) geometry.
+
+
+---
+
+## 2026-11-30 — Entry 7: v6 void-free aero-thermal + magnetic Curie-coupled metasurface
+
+### Motivation (high-speed control surfaces & sealed air-pocket failure modes)
+1. **Ferrite Curie collapse & polymer limits:** In `v5`, `Ferrite_Rubber` (`T_C ~ 200 C`, elastomer limit `~210 C`) sat in the hottest band next to the PEC, while `v5` assumed temperature-independent material properties (`mu_r = 1`), zero external aerodynamic skin heating, and a single shared thermal cap. On a supersonic control surface in hot weather, aerodynamic stagnation heating pushes the outer plies past both polymer glass-transition limits and ferrite Curie points.
+2. **Eliminating sealed air pockets:** Hermetically trapped internal air cavities suffer thermal gas expansion + altitude depressurization burst pressure (`~180-200 kPa` at `300 C` + high altitude), moisture ingestion/steam blistering, and poor aerodynamic shear transfer. Real aerospace radar-absorbing structures replace trapped air voids with a solid co-sintered low-index syntactic ceramic foam core.
+
+### Changes made (`src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`)
+- **Void-free monolithic composite (`Porous_SiO2_Core`):** Replaced empty internal air pockets (`rho = 0` inside `x in [0.36, 0.60]`) with a solid syntactic ceramic core matrix (`eps_r = 1.45, sigma = 0, mu_r = 1, kappa = 6e-4, mass = 0.45, cost = 0.70, T_max = 950 C`) included honestly in areal mass/cost and exported as its own PBR mesh group `core_Porous_SiO2`.
+- **Two-way magnetic Curie Yee steppers (`step_coupled_tm/te_magnetic_thermal`):** Added true magnetic permeability `mu_r(T)` and magnetic loss `sigma_m(T)` + magnetic heating `sigma_m |H|^2` (scaled to physical `deg C`) with smooth Curie roll-off `m_ferro(T) = 1 / (1 + exp((T - 200 C) / 18 C))` driven live by `T_phys = T_aero + dT_EM` (using `t_aero_cc + dr::detach(T)` inside `curie_m` to avoid cyclic AD blowup across segments while preserving exact `dL/dT_aero` and live forward two-way coupling).
+- **Differentiable 2D steady-state aerodynamic thermal soak (`tile_stag` + `solve_linear_adjoint` IFT):** Solves `-div(kappa * grad u) + (h_aero/dx) 1_front u + pin_bc u = (h_aero/dx) 1_front` on the periodic staggered unit cell (`aero_inner_fx = coat_win_tile`, zero air leakage for any `nx`), scaling linearly to both hot Mach 2.5 control-surface conditions (`--t-rec 310 --t-back 160 --h-aero 0.025`) and cool subsonic cruise (`45 C / 25 C`).
+- **Aerospace catalog + per-material expected service-temp ceiling:**
+  - `Quartz_Polyimide`: `eps_r=2.3, sig_e=0.3, kap=9e-4, mass=1.1, cost=1.2, T_max=300 C`
+  - `Carbon_BMI`: `eps_r=3.8, sig_e=8.0, kap=1.8e-3, mass=1.5, cost=1.4, T_max=230 C`
+  - `SiC_CMC`: `eps_r=5.8, sig_e=15.0, kap=5.0e-3, mass=2.5, cost=2.8, T_max=1200 C`
+  - `NiZn_Ferrite`: `eps_r=7.5, sig_e=2.5, mu_r=3.2, sig_m=20.0, kap=1.2e-3, mass=4.2, cost=4.0, T_max=210 C, T_curie=200 C`
+  - Enforced scale-invariant coating-normalized `p=4` RMS + `p=2` mean expected violation `rho * sum_k w_k max(0, T_phys - T_max_k) / 50 C` across 9 dual-regime adjoint branches (5 hot angles/pols + 1 cool `TM 0 deg` + 3 hot tolerance branches).
+- **Flight-envelope Curie sweep (`study3_thermal_sweep.csv` -> `05_study3_curie_thermal_sweep.png`):** Sweeps `T_rec = 25 -> 370 C` comparing `v6_optimized` against a `ferrite_control` stack (`[Quartz | Carbon | NiZn_Ferrite | NiZn_Ferrite]`) on the same geometry; saved figures to `graphs/v6_hot_aerothermal_curie/` (`v1`–`v5` untouched).
+
+### Bugs caught & fixed during v6 development
+1. Initial un-normalized `sqrt(sum(e^4))` over `~2,500` aerodynamically heated cells scaled ~50x above EM loss (`loss = 37.3`), forcing fill to `96%` during warm-`tau` epochs; normalizing by `inv_full_coat_cells` fixed balance immediately (`loss 1.89 -> 0.36`, `vol = 0.553`).
+2. `aero_inner_fx` coordinate check (`fx_x > kCoatMinX + 0.25*dx`) leaked heat into air at `nx = 96` (`35/96 = 0.3646 > 0.3626`); setting `aero_inner_fx = coat_win_tile` with exact `min_x` front-cell detection made conduction strictly resolution-independent.
+3. Un-detached `T` inside `curie_m(t_aero + T)` with `--seg 30` caused cyclic EM<->thermal AD graph blowup (~35 s/epoch); `t_aero_cc + dr::detach(T)` + `--seg 15` restored ~4 s/epoch (~5 min total).
+
+### Local run results (`--study 3 --nx 96 --ny 160 --tiles 16 --r-min 1.6 --skin-cells 2 --steps 450 --seg 15 --epochs 60 --t-rec 310 --t-back 160 --mass-limit 1.55`, CUDA/f64)
+- Build: zero errors, zero warnings. Runtime: ~5 min 10 s.
+- Resource telemetry (`15,360` cells x `450` steps x `9` branches x `60` epochs):
+  - `VRAM: exigence=0.0 MiB, jit_peak=57.3 MiB, free=4890.1/5795.3 MiB`
+  - `RAM: rss=276.2 MiB, exigence=168.7 MiB, host_ckpt=0.0 MiB`
+  - `IO: queue=0.0 MiB, written=32.29 MiB`
+- Emergent void-free supersonic stealth stack (unbiased init, `disc = 0.0003`, zero snapping penalty, `open_edges = 0`):
+  - Layer 0 (`0.36-0.42`, front skin): `Quartz_Polyimide` (`p = 0.9995`, fill `90.0%`, peak `287.1 C < 300 C`).
+  - Layer 1 (`0.42-0.48`, thermal/impedance spacer): `100%` solid `Porous_SiO2_Core` (`fill = 0.04%` active material, peak `250.5 C < 950 C`) — self-discovered solid low-index thermal barrier and quarter-wave spacer with zero air pockets.
+  - Layer 2 (`0.48-0.54`, corrugated core): `SiC_CMC` (`p = 1.0000`, fill `40.2%`, peak `202.6 C < 1200 C`) — mirror-symmetric sinusoidal ceramic ribs embedded in `Porous_SiO2_Core`.
+  - Layer 3 (`0.54-0.60`, PEC-bonded): `SiC_CMC` (`p = 1.0000`, fill `96.6%`, peak `187.5 C < 1200 C`) — high-`kappa` ceramic base draining heat directly into the `160 C` spar.
+  - Both `NiZn_Ferrite` (`T_C = 200 C`) and `Carbon_BMI` (`T_max = 230 C`) were completely rejected (`p < 5e-5`).
+- Metrics & strictly-snapped 25-case hot Mach 2.5 audit (`study3_tolerance_audit.csv`, `study3_s11_probes.csv`):
+  - Monotonic loss `1.8893 -> 0.3589`, `grayness = 0.0254` (crispest yet), `vol_frac = 0.5526`, `areal_mass = 1.309` (under `1.55` cap including solid core), `areal_cost = 1.547`, `viol = 0.0 C` across the entire `25-310 C` flight envelope!
+  - `TM 0 deg`: **`89.8%`** hot & **`89.8%`** cool (`0.00%` thermal drift; `S11 = -20.56 dB` at `f0`, min `-21.67 dB`; eroded `89.0%`, dilated `89.9%`, `mat +/-10%` `88.4-90.1%`).
+  - `TM 30 deg`: **`81.5%`** (`S11 = -14.00 dB` at `f0`, min `-14.43 dB`; eroded `83.0%`, dilated `82.4%`).
+  - `TM 45 deg`: **`59.3%`** (`S11 = -5.77 dB` at `f0`, min `-6.71 dB`; eroded `66.1%`, dilated `60.8%`).
+  - `TE 0 deg`: **`79.8%`** (`S11 = -8.92 dB` at `f0` — +4.8 dB better than `v5`'s `-4.1 dB` dip at `f0`; min `-16.80 dB`; eroded `74.7%`, dilated `82.4%`).
+  - `TE 45 deg`: **`88.0%`** (up +9.2 pts vs `v5`; `S11 = -11.75 dB` at `f0`, min `-13.33 dB`; eroded `85.5%`, dilated `89.6%`).
+- Flight-envelope Curie sweep (`25 -> 370 C`, `study3_thermal_sweep.csv`):
+  - `v6_optimized`: exact flat `89.8%` (`TM 0`) / `59.3%` (`TM 45`) and `0.0 C` violation across `25-310 C`, only exceeding `Quartz_Polyimide`'s `300 C` skin limit at extreme `370 C` (`+42.4 C`).
+  - `ferrite_control`: remaining magnetic order plunged from `99.9%` (`25 C`) -> `82.0%` (`200 C`) -> `46.0%` (`250 C`) -> `13.6%` (`310 C`) -> `2.6%` (`370 C`), with binder/service-temp violations of `+22.7 C` at `310 C` and `+53.8 C` at `370 C` (note: on this thick `0.78 lambda_0` corrugated geometry, `NiZn_Ferrite`'s residual `sigma_e = 2.5` + cooled `160 C` spar masked the raw `TM 0` absorption drop even as `86%` of magnetic order collapsed and the elastomer overheated; a thin pure-magnetic ferrite tile with `sigma_e ~ 0.1` or an uncooled `> 220 C` spar loses RF absorption directly alongside binder failure).
+
+### Open observations / items for next iteration (v7)
+1. **Mach 3+ (`> 350 C`) all-ceramic outer skin:** Replacing `Quartz_Polyimide` (`300 C`) with a sintered ceramic radome skin (e.g. `Porous_Si3N4`, `T_max = 1400 C`) removes even the `370 C` outer-skin ceiling.
+2. **`TM 45 deg` tradeoff with void-free core:** Solid `Porous_SiO2_Core` (`eps_r = 1.45`) + `Quartz_Polyimide` (`eps_r = 2.3`) adds front s-pol Fresnel reflection at `45 deg` (`59.3%` vs `71.8%` in air-cavity `v5`); grading Layer 0 with a lower-index outer ceramic aerogel/quartz-cloth (`eps_r ~ 1.6-1.8`) or moving to a 5-ply / 3D Bloch unit cell can recover oblique `TM 45 deg` absorption without reintroducing sealed air pockets.

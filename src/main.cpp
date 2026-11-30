@@ -20,7 +20,10 @@ void print_usage(const char *argv0) {
         << "  --skin-cells <double>  Flush outer skin nominal thickness in cells for Study 3 (default: 2.0)\n"
         << "  --no-flush-skin        Disable flush aerodynamic outer fairing skin in Study 3\n"
         << "  --no-mirror-sym        Disable +/-theta y-mirror symmetry inside Study 3 periodic tiles\n"
-        << "  --mass-limit <double>  Areal-mass ceiling for Study 3 (default: 1.25)\n"
+        << "  --mass-limit <double>  Areal-mass ceiling for Study 3 (default: 1.55)\n"
+        << "  --t-rec <double>       Hot high-speed aero recovery temperature in deg C (default: 310)\n"
+        << "  --t-back <double>      Hot soaked metal PEC spar temperature in deg C (default: 160)\n"
+        << "  --h-aero <double>      Front convective aero heat-transfer coeff (default: 0.025)\n"
         << "  --vol-max <double>     Window solid fill ceiling for Studies 1 & 3 (default: 0.50)\n"
         << "  --epochs <int>         Optimization epochs per study (default: 60)\n"
         << "  --steps <int>          Coupled EM-thermal steps per rollout (default: 420)\n"
@@ -56,8 +59,9 @@ void dispatch_studies(const std::string &study, const metasurface::RunConfig &cf
     if (study == "all" || study == "3") {
         auto s3 = metasurface::run_study3_layered_multimaterial<B>(cfg);
         std::cout << "[study3] done: loss " << s3.init_loss << " -> " << s3.final_loss
-                  << ", A(TM0/30/45,TE0/45)=" << s3.abs_tm0 << "/" << s3.abs_tm30
+                  << ", A(TM0/30/45,TE0/45,cool)=" << s3.abs_tm0 << "/" << s3.abs_tm30
                   << "/" << s3.abs_tm45 << "/" << s3.abs_te0 << "/" << s3.abs_te45
+                  << "/" << s3.abs_tm0_cool
                   << ", snapped(nom/ero/dil/-10%/+10%)=" << s3.snapped_abs_tm0
                   << "/" << s3.snapped_abs_eroded << "/" << s3.snapped_abs_dilated
                   << "/" << s3.snapped_abs_mat_lo << "/" << s3.snapped_abs_mat_hi
@@ -66,7 +70,8 @@ void dispatch_studies(const std::string &study, const metasurface::RunConfig &cf
                   << ", disc=" << s3.final_discreteness
                   << ", mass=" << s3.final_areal_mass
                   << ", cost=" << s3.final_areal_cost
-                  << ", Tpk=" << s3.final_peak_temp
+                  << ", Tpk=" << s3.final_peak_temp << "C"
+                  << ", viol=" << s3.final_thermal_viol << "C"
                   << ", open_edges=" << s3.open_mesh_edges
                   << ", layers=[";
         for (size_t l = 0; l < s3.selected_layers.size(); ++l)
@@ -125,6 +130,12 @@ int main(int argc, char **argv) {
             cfg.mirror_sym_y = false;
         } else if (arg == "--mass-limit") {
             cfg.mass_limit = std::stod(require_value(i, arg));
+        } else if (arg == "--t-rec") {
+            cfg.t_rec_hot = std::stod(require_value(i, arg));
+        } else if (arg == "--t-back") {
+            cfg.t_back_hot = std::stod(require_value(i, arg));
+        } else if (arg == "--h-aero") {
+            cfg.h_aero_conv = std::stod(require_value(i, arg));
         } else if (arg == "--vol-max") {
             cfg.vol_max_window = std::stod(require_value(i, arg));
         } else if (arg == "--epochs") {

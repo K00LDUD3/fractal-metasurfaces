@@ -343,9 +343,11 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
     s11_fp = s3 / "study3_s11_probes.csv"
     tol_fp = s3 / "study3_tolerance_audit.csv"
     hist_fp = s3 / "study3_layer_history.csv"
+    sweep_fp = s3 / "study3_thermal_sweep.csv"
 
     if conv_fp.exists():
         df = pd.read_csv(conv_fp)
+        is_degc = "thermal_viol" in df.columns
         fig, axes = plt.subplots(2, 2, figsize=(11.8, 8.2), constrained_layout=True)
 
         ax = axes[0, 0]
@@ -359,39 +361,50 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.legend(frameon=False, fontsize=9)
 
         ax = axes[0, 1]
-        ax.plot(df["epoch"], df["A_tm0"], label="TM 0 deg")
+        ax.plot(df["epoch"], df["A_tm0"], label="TM 0 deg (hot)" if is_degc else "TM 0 deg")
         ax.plot(df["epoch"], df["A_tm30"], linestyle="--", label="TM 30 deg")
         ax.plot(df["epoch"], df["A_tm45"], linestyle="-.", label="TM 45 deg")
         ax.plot(df["epoch"], df["A_te0"], linestyle=":", linewidth=2.0, label="TE 0 deg")
         if "A_te45" in df.columns:
             ax.plot(df["epoch"], df["A_te45"], linestyle=(0, (3, 1, 1, 1)), linewidth=1.6, label="TE 45 deg")
+        if "A_tm0_cool" in df.columns:
+            ax.plot(df["epoch"], df["A_tm0_cool"], linestyle="--", alpha=0.75, linewidth=1.4, label="TM 0 deg (cool)")
         ax.set_xlabel("epoch")
         ax.set_ylabel("absorption A = 1 - R (PEC-backed)")
         ax.set_ylim(0.0, 1.03)
         ax.set_title("Study 3: multi-angle & dual-pol absorption")
-        ax.legend(frameon=False, fontsize=8.5, ncol=2 if "A_te45" in df.columns else 1)
+        ax.legend(frameon=False, fontsize=8.0, ncol=2 if "A_te45" in df.columns else 1, loc="lower right")
 
         ax = axes[1, 0]
         ax.plot(df["epoch"], df["grayness"], label="geometry grayness")
         ax.plot(df["epoch"], df["discreteness"], linestyle="--", label="material simplex impurity")
-        ax.plot(df["epoch"], df["vol_frac"], linestyle="-.", label="window fill fraction")
+        ax.plot(df["epoch"], df["vol_frac"], linestyle="-.", label="active-material fill fraction")
         ax.set_xlabel("epoch")
         ax.set_ylabel("dimensionless value")
         ax.set_title("Study 3: binarization, material convergence & fill")
         ax.legend(frameon=False, fontsize=8.5)
 
         ax = axes[1, 1]
-        ax.plot(df["epoch"], df["areal_mass"], label="areal mass (cap 1.25)")
-        ax.axhline(1.25, color="tab:blue", linestyle=":", alpha=0.5)
+        m_cap = 1.55 if is_degc else 1.25
+        ax.plot(df["epoch"], df["areal_mass"], label=f"areal mass (cap {m_cap:.2f})")
+        ax.axhline(m_cap, color="tab:blue", linestyle=":", alpha=0.5)
         ax.plot(df["epoch"], df["areal_cost"], linestyle="--", label="areal cost index")
         ax2 = ax.twinx()
-        l3, = ax2.plot(df["epoch"], df["peak_temp"], color="tab:red", linestyle="-.", label="peak dT (cap 0.12)")
+        if is_degc:
+            l3, = ax2.plot(df["epoch"], df["peak_temp"], color="tab:red", linestyle="-.", label="peak T (deg C)")
+            l4, = ax2.plot(df["epoch"], df["thermal_viol"], color="#9333ea", linestyle=":", linewidth=1.8, label="max T_max viol (deg C)")
+            ax2.set_ylabel("temperature / violation (deg C)")
+            h1, lab1 = ax.get_legend_handles_labels()
+            ax.legend(h1 + [l3, l4], lab1 + ["peak T (deg C)", "max T_max viol (deg C)"],
+                      frameon=False, fontsize=8.0, loc="center left")
+        else:
+            l3, = ax2.plot(df["epoch"], df["peak_temp"], color="tab:red", linestyle="-.", label="peak dT (cap 0.12)")
+            ax2.set_ylabel("peak dT (norm.)")
+            h1, lab1 = ax.get_legend_handles_labels()
+            ax.legend(h1 + [l3], lab1 + ["peak dT (cap 0.12)"], frameon=False, fontsize=8.5, loc="center left")
         ax.set_xlabel("epoch")
         ax.set_ylabel("mass / cost index")
-        ax2.set_ylabel("peak dT (norm.)")
-        ax.set_title("Study 3: mass, cost & thermal response")
-        h1, lab1 = ax.get_legend_handles_labels()
-        ax.legend(h1 + [l3], lab1 + ["peak dT (cap 0.12)"], frameon=False, fontsize=8.5, loc="center left")
+        ax.set_title("Study 3: mass, cost & aero-thermal response" if is_degc else "Study 3: mass, cost & thermal response")
 
         fig.savefig(out_dir / "01_study3_convergence.png", dpi=180)
         plt.close(fig)
@@ -412,12 +425,22 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         y_max = float(ys[-1] + 0.5 * (ys[1] - ys[0]))
         extent = [xs_w[0], xs_w[-1], ys_w[0], ys_w[-1]]
         wide_ap = y_max > 1.2
+        has_core = float(mat_id.min()) < -1.5
+        is_degc = float(temp.max()) > 10.0
 
-        # Discrete colormap: -1=Air, 0=PTFE_Foam, 1=Carbon_Epoxy, 2=SiC_Ceramic, 3=Ferrite_Rubber, 4=PEC
-        mat_cmap = ListedColormap(["#f8fafc", "#93c5fd", "#475569", "#ea580c", "#581c87", "#cbd5e1"])
-        mat_norm = BoundaryNorm([-1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5], mat_cmap.N)
+        if has_core:
+            # -2=Air, -1=Porous_SiO2_Core (solid!), 0=Quartz-PI, 1=Carbon-BMI, 2=SiC-CMC, 3=NiZn-Ferrite, 4=PEC
+            mat_cmap = ListedColormap(["#f8fafc", "#fef3c7", "#93c5fd", "#475569", "#ea580c", "#581c87", "#cbd5e1"])
+            mat_norm = BoundaryNorm([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5], mat_cmap.N)
+            cbar_ticks = [-2, -1, 0, 1, 2, 3, 4]
+            cbar_labels = ["Air", "SiO2 Core", "Quartz-PI", "C-BMI", "SiC-CMC", "NiZn-Fer", "PEC"]
+        else:
+            mat_cmap = ListedColormap(["#f8fafc", "#93c5fd", "#475569", "#ea580c", "#581c87", "#cbd5e1"])
+            mat_norm = BoundaryNorm([-1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5], mat_cmap.N)
+            cbar_ticks = [-1, 0, 1, 2, 3, 4]
+            cbar_labels = ["Air", "PTFE", "C-Epoxy", "SiC", "Ferrite", "PEC"]
 
-        fig, axes = plt.subplots(1, 4, figsize=(17.2, 4.8 if wide_ap else 4.4), constrained_layout=True)
+        fig, axes = plt.subplots(1, 4, figsize=(17.6, 4.8 if wide_ap else 4.4), constrained_layout=True)
 
         im0 = axes[0].imshow(mat_id, origin="lower", extent=extent, cmap=mat_cmap, norm=mat_norm, interpolation="nearest")
         if rho_e.min() < 0.5 < rho_e.max():
@@ -430,23 +453,22 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             for _, row in ldf.iterrows():
                 axes[0].axvline(float(row["x_min"]) * scale, color="#0f172a", linewidth=0.75, linestyle="--", alpha=0.6)
         if wide_ap:
-            # Zoom into 3 central subwavelength unit cells so internal lattice, flush skin, and tolerances are crisp
             y_mid = 0.5 * y_max
             axes[0].set_xlim(0.32 * scale, 0.65 * scale)
             axes[0].set_ylim((y_mid - 0.16) * scale, (y_mid + 0.16) * scale)
-            axes[0].set_title("Unit-cell zoom: materials + contours")
+            axes[0].set_title("Void-free unit-cell zoom" if has_core else "Unit-cell zoom: materials + contours")
         else:
             axes[0].set_title("Layer-locked materials + contours")
         axes[0].set_xlabel(r"$x / \lambda_0$")
         axes[0].set_ylabel(r"$y / \lambda_0$")
-        cbar0 = fig.colorbar(im0, ax=axes[0], fraction=0.046, ticks=[-1, 0, 1, 2, 3, 4])
-        cbar0.ax.set_yticklabels(["Air", "PTFE", "C-Epoxy", "SiC", "Ferrite", "PEC"], fontsize=8)
+        cbar0 = fig.colorbar(im0, ax=axes[0], fraction=0.046, ticks=cbar_ticks)
+        cbar0.ax.set_yticklabels(cbar_labels, fontsize=7.8)
 
         im1 = axes[1].imshow(ez0, origin="lower", extent=extent, cmap="magma")
         if rho_n.min() < 0.5 < rho_n.max():
             axes[1].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.55, alpha=0.8)
         draw_study1_overlays(axes[1], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
-        axes[1].set_title("RMS |Ez| (TM 0 deg, snapped)")
+        axes[1].set_title("RMS |Ez| (TM 0 deg, hot)" if is_degc else "RMS |Ez| (TM 0 deg, snapped)")
         axes[1].set_xlabel(r"$x / \lambda_0$")
         axes[1].set_ylabel(r"$y / \lambda_0$")
         fig.colorbar(im1, ax=axes[1], fraction=0.046, label="|Ez| rms (norm.)")
@@ -455,7 +477,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         if rho_n.min() < 0.5 < rho_n.max():
             axes[2].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="white", linewidths=0.55, alpha=0.8)
         draw_study1_overlays(axes[2], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
-        axes[2].set_title("RMS |Ez| (TM 45 deg, snapped)")
+        axes[2].set_title("RMS |Ez| (TM 45 deg, hot)" if is_degc else "RMS |Ez| (TM 45 deg, snapped)")
         axes[2].set_xlabel(r"$x / \lambda_0$")
         axes[2].set_ylabel(r"$y / \lambda_0$")
         fig.colorbar(im2, ax=axes[2], fraction=0.046, label="|Ez| rms (norm.)")
@@ -464,10 +486,10 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         if rho_n.min() < 0.5 < rho_n.max():
             axes[3].contour(xs_w, ys_w, rho_n, levels=[0.5], colors="cyan", linewidths=0.55, alpha=0.8)
         draw_study1_overlays(axes[3], scale, show_pec_fill=False, y_max=y_max, show_seams=not wide_ap)
-        axes[3].set_title("Temperature rise dT (TM 0 deg)")
+        axes[3].set_title("Physical temp T (deg C, hot)" if is_degc else "Temperature rise dT (TM 0 deg)")
         axes[3].set_xlabel(r"$x / \lambda_0$")
         axes[3].set_ylabel(r"$y / \lambda_0$")
-        fig.colorbar(im3, ax=axes[3], fraction=0.046, label="dT (norm.)")
+        fig.colorbar(im3, ax=axes[3], fraction=0.046, label="T (deg C)" if is_degc else "dT (norm.)")
 
         fig.suptitle(
             r"Study 3 layer-locked multi-material periodic coating ($\lambda_0 = 0.154 L$; dashed vertical = ply boundaries)",
@@ -543,12 +565,20 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         fig, axes = plt.subplots(1, len(layers), figsize=(3.4 * len(layers), 3.6), constrained_layout=True, sharey=True)
         if len(layers) == 1:
             axes = [axes]
-        cols = [
-            ("p_ptfe", "PTFE_Foam", "#3b82f6"),
-            ("p_carbon", "Carbon_Epoxy", "#475569"),
-            ("p_sic", "SiC_Ceramic", "#ea580c"),
-            ("p_ferrite", "Ferrite_Rubber", "#6b21a8"),
-        ]
+        if "p_quartz" in hdf.columns:
+            cols = [
+                ("p_quartz", "Quartz_Polyimide (300C)", "#3b82f6"),
+                ("p_carbon", "Carbon_BMI (230C)", "#475569"),
+                ("p_sic", "SiC_CMC (1200C)", "#ea580c"),
+                ("p_ferrite", "NiZn_Ferrite (Tc=200C)", "#6b21a8"),
+            ]
+        else:
+            cols = [
+                ("p_ptfe", "PTFE_Foam", "#3b82f6"),
+                ("p_carbon", "Carbon_Epoxy", "#475569"),
+                ("p_sic", "SiC_Ceramic", "#ea580c"),
+                ("p_ferrite", "Ferrite_Rubber", "#6b21a8"),
+            ]
         for ax, l in zip(axes, layers):
             sub = hdf[hdf["layer"] == l].sort_values("epoch")
             for col, lab, color in cols:
@@ -559,9 +589,46 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             ax.set_xlabel("epoch")
             ax.set_ylim(-0.02, 1.05)
         axes[0].set_ylabel("material probability")
-        axes[-1].legend(frameon=False, fontsize=8, loc="center right")
+        axes[-1].legend(frameon=False, fontsize=7.8, loc="center right")
         fig.suptitle("Study 3: per-layer material selection trajectory (staged annealing)", fontsize=10.5)
         fig.savefig(out_dir / "04_study3_layer_evolution.png", dpi=180)
+        plt.close(fig)
+
+    if sweep_fp.exists():
+        sdf = pd.read_csv(sweep_fp)
+        opt = sdf[sdf["design"] == "v6_optimized"].sort_values("t_rec_c")
+        ctrl = sdf[sdf["design"] == "ferrite_control"].sort_values("t_rec_c")
+
+        fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.6), constrained_layout=True)
+
+        ax = axes[0]
+        ax.plot(opt["t_rec_c"], opt["abs_tm0"] * 100.0, marker="o", linewidth=2.0, color="#2563eb", label="v6 optimized (TM 0 deg)")
+        ax.plot(opt["t_rec_c"], opt["abs_tm45"] * 100.0, marker="s", linestyle="--", linewidth=1.8, color="#0ea5e9", label="v6 optimized (TM 45 deg)")
+        ax.plot(ctrl["t_rec_c"], ctrl["abs_tm0"] * 100.0, marker="^", linewidth=2.0, color="#7e22ce", label="ferrite control (TM 0 deg)")
+        ax.plot(ctrl["t_rec_c"], ctrl["abs_tm45"] * 100.0, marker="v", linestyle="--", linewidth=1.8, color="#c026d3", label="ferrite control (TM 45 deg)")
+        ax.axvline(200.0, color="#dc2626", linestyle=":", linewidth=1.3, label="NiZn Curie point (200 C)")
+        ax.axvline(310.0, color="#f97316", linestyle="-.", linewidth=1.2, alpha=0.8, label="Mach 2.5 design point (310 C)")
+        ax.set_xlabel(r"aerodynamic skin recovery temp $T_{\mathrm{rec}}$ ($\degree$C)")
+        ax.set_ylabel("broadband absorption (%)")
+        ax.set_ylim(0.0, 105.0)
+        ax.set_title("Curie-cliff flight-envelope audit: absorption vs flight speed/temp")
+        ax.legend(frameon=False, fontsize=8.0, loc="lower left")
+
+        ax = axes[1]
+        ax.plot(opt["t_rec_c"], opt["max_viol_c"], marker="o", linewidth=2.0, color="#2563eb", label="v6 max T_max violation (deg C)")
+        ax.plot(ctrl["t_rec_c"], ctrl["max_viol_c"], marker="^", linewidth=2.0, color="#dc2626", label="ferrite control T_max violation (deg C)")
+        ax2 = ax.twinx()
+        l3, = ax2.plot(ctrl["t_rec_c"], ctrl["ferro_order_min"] * 100.0, marker="d", linestyle="--", color="#7e22ce",
+                       label="ferrite control magnetic order (%)")
+        ax2.set_ylabel("remaining ferrite magnetic order (%)")
+        ax2.set_ylim(-5.0, 108.0)
+        ax.set_xlabel(r"aerodynamic skin recovery temp $T_{\mathrm{rec}}$ ($\degree$C)")
+        ax.set_ylabel("max service-temp exceedance (deg C)")
+        ax.set_title("Thermal service margin & ferrite demagnetization")
+        h1, lab1 = ax.get_legend_handles_labels()
+        ax.legend(h1 + [l3], lab1 + ["ferrite magnetic order (%)"], frameon=False, fontsize=8.0, loc="center left")
+
+        fig.savefig(out_dir / "05_study3_curie_thermal_sweep.png", dpi=180)
         plt.close(fig)
 
 
