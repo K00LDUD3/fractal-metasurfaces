@@ -12,6 +12,13 @@ void print_usage(const char *argv0) {
         << "Usage: " << argv0 << " [options]\n"
         << "  --study <all|1|2|3>    Study selector (default: all)\n"
         << "  --backend <cuda|llvm>  Execution backend (default: cuda)\n"
+        << "  --profile <name>       Study 3 flight-regime preset: subsonic|transonic|supersonic|hypersonic\n"
+        << "  --version-tag <str>    Optional version label recorded in metadata CSV (e.g. v10.1.1)\n"
+        << "  --adhesive <id>        Bondline interlayer: rtv_silicone|polysulfide|toughened_epoxy|bmi_structural|active_ti_braze|cosinter_csic\n"
+        << "  --substrate <name>     Backing substrate: Al_7075_T6|Ti_6Al_4V|Inconel_718|Metallized_CSiC\n"
+        << "  --f0 <double>          Dimensionless carrier frequency f0*L/c (default: 6.5, or profile preset)\n"
+        << "  --rad-eps <double>     Front-skin radiative cooling emissivity (default: 0, or profile preset)\n"
+        << "  --no-benchmarks        Skip in-solver 4-baseline benchmark & Rozanov audit\n"
         << "  --nx <int>             Grid cells along x (and y unless --ny is set; default: 96)\n"
         << "  --ny <int>             Grid cells along y (square cells => Ly = ny/nx; default: nx)\n"
         << "  --tiles <int>          Periodic y-tile repeats for Studies 1 & 3 (default: 3)\n"
@@ -78,6 +85,9 @@ void dispatch_studies(const std::string &study, const metasurface::RunConfig &cf
                   << ", disc=" << s3.final_discreteness
                   << ", mass=" << s3.final_areal_mass
                   << ", cost=" << s3.final_areal_cost
+                  << ", d=" << s3.d_lam0 << "lam0(" << s3.d_mm_ref << "mm," << s3.areal_mass_kgm2 << "kg/m2)"
+                  << ", Rozanov=" << s3.rozanov_eff_pct << "%"
+                  << ", band10dB=" << s3.fbw_10db_pct << "%"
                   << ", Tpk=" << s3.final_peak_temp << "C"
                   << ", viol=" << s3.final_thermal_viol << "C"
                   << ", open_edges=" << s3.open_mesh_edges
@@ -116,6 +126,50 @@ int main(int argc, char **argv) {
             study = require_value(i, arg);
         } else if (arg == "--backend") {
             backend = require_value(i, arg);
+        } else if (arg == "--profile") {
+            auto prof            = metasurface::make_mission_profile(require_value(i, arg));
+            cfg.profile_id       = prof.id;
+            cfg.use_polymer_cat  = prof.use_polymer_cat;
+            cfg.core             = prof.core;
+            cfg.substrate        = prof.substrate;
+            cfg.adhesive         = prof.adhesive;
+            cfg.carrier_f0       = prof.carrier_f0;
+            cfg.nx               = prof.nx;
+            cfg.ny               = prof.ny;
+            ny_explicit          = true;
+            cfg.tile_repeats     = prof.tile_repeats;
+            cfg.num_layers       = prof.num_layers;
+            cfg.coat_min_x       = prof.coat_min_x;
+            cfg.coat_max_x       = prof.coat_max_x;
+            cfg.r_min_cells      = prof.r_min_cells;
+            cfg.skin_cells       = prof.skin_cells;
+            cfg.steps            = prof.steps;
+            cfg.segment_steps    = prof.segment_steps;
+            cfg.t_rec_hot        = prof.t_rec_hot;
+            cfg.t_back_hot       = prof.t_back_hot;
+            cfg.h_aero_conv      = prof.h_aero_conv;
+            cfg.rad_emissivity   = prof.rad_emissivity;
+            cfg.mass_limit       = prof.mass_limit;
+            cfg.cost_weight      = prof.cost_weight;
+            cfg.target_pec_cte   = prof.target_pec_cte;
+            cfg.cte_weight       = prof.cte_weight;
+            cfg.broadband_pulse  = prof.broadband_pulse;
+            cfg.weather_ablation = prof.weather_ablation;
+            cfg.plasma_robust    = prof.plasma_robust;
+            cfg.run_benchmarks   = prof.run_benchmarks;
+            cfg.ref_freq_ghz     = prof.ref_freq_ghz;
+        } else if (arg == "--version-tag") {
+            cfg.version_tag = require_value(i, arg);
+        } else if (arg == "--adhesive") {
+            cfg.adhesive = require_value(i, arg);
+        } else if (arg == "--substrate") {
+            cfg.substrate = require_value(i, arg);
+        } else if (arg == "--f0") {
+            cfg.carrier_f0 = std::stod(require_value(i, arg));
+        } else if (arg == "--rad-eps") {
+            cfg.rad_emissivity = std::stod(require_value(i, arg));
+        } else if (arg == "--no-benchmarks") {
+            cfg.run_benchmarks = false;
         } else if (arg == "--nx") {
             size_t n = static_cast<size_t>(std::stoull(require_value(i, arg)));
             cfg.nx   = n;

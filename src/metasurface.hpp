@@ -1,5 +1,7 @@
 #pragma once
 
+#include "profiles.hpp"
+
 #include <exigence/exigence.hpp>
 
 #include <algorithm>
@@ -43,6 +45,16 @@ struct RunConfig {
     double target_pec_cte   = 8.6;   ///< Study 3: target metal PEC backplate CTE in ppm/K (8.6 = Ti-6Al-4V)
     double cte_weight       = 0.0;   ///< Study 3: inter-ply & PEC-bondline CTE compatibility weight (0 disables)
     double cost_weight      = 0.025; ///< Study 3: relative cost-complexity tie-breaker (0 to ignore cost)
+    std::string profile_id  = "general";        ///< Study 3: named flight-regime preset (subsonic/transonic/supersonic/hypersonic)
+    std::string version_tag = "";               ///< Study 3: optional version tag recorded in metadata/benchmark CSVs
+    std::string substrate   = "Ti_6Al_4V";      ///< Study 3: target backing substrate name
+    std::string adhesive    = "active_ti_braze";///< Study 3: active adhesive / joining interlayer id
+    bool use_polymer_cat    = false;            ///< Study 3: select polymer+magnetic catalog vs high-temp ceramic catalog
+    CoreMatrixSpec core     = porous_sio2_core(); ///< Study 3: void-free structural core filler matrix
+    double carrier_f0       = 6.5;              ///< Study 3: dimensionless carrier frequency f0 * L / c
+    double rad_emissivity   = 0.0;              ///< Study 3: surface radiative cooling emissivity (>0 for high-Mach)
+    bool run_benchmarks     = true;             ///< Study 3: run in-solver baseline & Rozanov benchmark suite
+    double ref_freq_ghz     = 10.0;             ///< Study 3: reference center frequency (GHz) for physical mm & kg/m^2
     size_t epochs           = 60;
     size_t steps            = 420;
     size_t segment_steps    = 14;
@@ -89,21 +101,6 @@ struct Study2Summary {
     size_t attr_entries      = 0;
 };
 
-struct MaterialCatalogEntry {
-    const char *name;
-    double eps_r;
-    double sigma;
-    double mu_r;
-    double sigma_m;
-    double kappa;
-    double mass_index;
-    double cost_index; ///< Relative processing-complexity tier (placeholder; not vendor $/m^2)
-    double t_max_c;    ///< Continuous material service ceiling (deg C)
-    double t_curie_c;  ///< Magnetic Curie temperature (deg C; > 1e4 if non-magnetic)
-    double cte_ppm;    ///< Linear thermal expansion coeff (ppm/K, verified handbook order)
-    std::array<float, 3> rgb;
-};
-
 struct Study3Summary {
     double init_loss          = 0.0;
     double final_loss         = 0.0;
@@ -126,6 +123,11 @@ struct Study3Summary {
     double final_peak_temp    = 0.0; ///< Peak physical temperature T_aero + dT_EM (deg C)
     double final_thermal_viol = 0.0; ///< Max positive exceedance above layer T_max (deg C)
     double final_fractal_dim  = 0.0;
+    double d_lam0             = 0.0; ///< Coating electrical thickness d / lambda_0
+    double d_mm_ref           = 0.0; ///< Physical thickness (mm) at ref_freq_ghz
+    double areal_mass_kgm2    = 0.0; ///< Physical areal mass (kg/m^2) at ref_freq_ghz
+    double rozanov_eff_pct    = 0.0; ///< Rozanov thickness-bandwidth causality efficiency (%)
+    double fbw_10db_pct       = 0.0; ///< Percent of 0.5-1.5 f0 band with S11 <= -10 dB
     std::vector<std::string> selected_layers;
     size_t design_dofs        = 0;
     size_t open_mesh_edges    = 0;
@@ -319,25 +321,28 @@ template <ex::FieldBackend B>
 [[nodiscard]] typename B::Float eval_oblique_source(const ObliqueBeam<B> &beam,
                                                     typename B::Scalar t_mid,
                                                     bool broadband = false,
-                                                    double amp_scale = 1.0) {
+                                                    double amp_scale = 1.0,
+                                                    double carrier_f0 = kCarrierFreq) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
 
-    Float t_loc = B::opaque_scalar(t_mid) - beam.delay;
-    Float dt0   = t_loc - static_cast<Scalar>(kPulseT0);
-    const Scalar amp = static_cast<Scalar>(kPulseAmp * amp_scale);
+    const double f_scale = kCarrierFreq / std::max(0.5, carrier_f0);
+    const double t0_eff  = (carrier_f0 < 5.5) ? 0.26 : kPulseT0;
+    Float t_loc          = B::opaque_scalar(t_mid) - beam.delay;
+    Float dt0            = t_loc - static_cast<Scalar>(t0_eff);
+    const Scalar amp     = static_cast<Scalar>(kPulseAmp * amp_scale);
     if (!broadband) {
-        Float tau          = dt0 / static_cast<Scalar>(kPulseWidth);
-        const Scalar omega = static_cast<Scalar>(2.0 * std::numbers::pi * kCarrierFreq);
+        Float tau          = dt0 / static_cast<Scalar>(kPulseWidth * f_scale);
+        const Scalar omega = static_cast<Scalar>(2.0 * std::numbers::pi * carrier_f0);
         return amp * dr::exp(Scalar(-0.5) * tau * tau) * dr::sin(omega * dt0) * beam.profile;
     }
-    // Dual-carrier ultra-broadband waveform spanning ~0.48 f0 -> 1.55 f0 (>3:1 octave ratio, C/X/Ku band)
-    Float tau_lo = dt0 / static_cast<Scalar>(0.052);
-    Float tau_hi = dt0 / static_cast<Scalar>(0.036);
-    const Scalar w_lo = static_cast<Scalar>(2.0 * std::numbers::pi * 4.55);
-    const Scalar w_hi = static_cast<Scalar>(2.0 * std::numbers::pi * 8.45);
-    Float env = Scalar(0.68) * dr::exp(Scalar(-0.5) * tau_lo * tau_lo) * dr::sin(w_lo * dt0) +
-                Scalar(0.68) * dr::exp(Scalar(-0.5) * tau_hi * tau_hi) * dr::sin(w_hi * dt0);
+    // Dual-carrier broadband waveform spanning ~0.48 f0 -> 1.55 f0 (>3:1 octave ratio)
+    Float tau_lo      = dt0 / static_cast<Scalar>(0.052 * f_scale);
+    Float tau_hi      = dt0 / static_cast<Scalar>(0.036 * f_scale);
+    const Scalar w_lo = static_cast<Scalar>(2.0 * std::numbers::pi * (0.70 * carrier_f0));
+    const Scalar w_hi = static_cast<Scalar>(2.0 * std::numbers::pi * (1.30 * carrier_f0));
+    Float env         = Scalar(0.68) * dr::exp(Scalar(-0.5) * tau_lo * tau_lo) * dr::sin(w_lo * dt0) +
+                        Scalar(0.68) * dr::exp(Scalar(-0.5) * tau_hi * tau_hi) * dr::sin(w_hi * dt0);
     return amp * env * beam.profile;
 }
 
@@ -674,16 +679,31 @@ template <ex::FieldBackend B>
 }
 
 /// Void-free structural ceramic core properties (Porous_SiO2_Core: replaces trapped air pockets inside coating).
-constexpr double kCoreEpsR  = 1.45;
-constexpr double kCoreKappa = 6.0e-4;
-constexpr double kCoreMass  = 0.45;
-constexpr double kCoreCost  = 0.70;
-constexpr double kCoreTMaxC = 950.0;
+constexpr double kCoreEpsR        = 1.45;
+constexpr double kCoreKappa       = 6.0e-4;
+constexpr double kCoreMass        = 0.45;
+constexpr double kCoreCost        = 0.70;
+constexpr double kCoreTMaxC       = 950.0;
 constexpr double kCurieTempC      = 200.0; ///< NiZn ferrite magnetic Curie point (deg C)
+constexpr double kCurieIronC      = 770.0; ///< Carbonyl iron (Fe) magnetic Curie point (deg C)
 constexpr double kCurieWidthC     = 18.0;  ///< Smooth ferromagnetic transition half-width (deg C)
-constexpr double kJouleGainDegC   = 150.0; ///< High-power radar transient heating scale (deg C)
+constexpr double kJouleGainDegC   = 150.0; ///< High-power RF transient heating scale (deg C)
 
-/// Coupled 2D TM-Maxwell (with mu_r(T), sigma_m(T) Curie roll-off & void-free core) + thermal step.
+/// Optional regime core matrix, finite-thickness adhesive interlayer, and dual-Curie weighting.
+template <ex::FieldBackend B>
+struct CoreBondParams {
+    double core_eps_r                      = kCoreEpsR;
+    double core_kappa                      = kCoreKappa;
+    const typename B::Float *bond_em_frac  = nullptr; ///< Sub-cell dielectric adhesive volume fraction at PEC boundary
+    const typename B::Float *bond_th_frac  = nullptr; ///< Sub-cell thermal bondline fraction at PEC boundary
+    double bond_eps_r                      = 1.0;
+    double bond_sigma                      = 0.0;
+    double bond_kappa                      = 5.0e-3;
+    const typename B::Float *low_curie_mu  = nullptr; ///< Fraction [0,1] of magnetic (mu-1) with Tc=200 C (else 770 C)
+    const typename B::Float *low_curie_sm  = nullptr; ///< Fraction [0,1] of magnetic sig_m with Tc=200 C (else 770 C)
+};
+
+/// Coupled 2D TM-Maxwell (with mu_r(T), sigma_m(T) Curie roll-off, core matrix & bondline) + thermal step.
 template <ex::FieldBackend B>
 [[nodiscard]] ex::SimulationState<B> step_coupled_tm_magnetic_thermal(
     const ex::SimulationState<B> &y,
@@ -708,7 +728,8 @@ template <ex::FieldBackend B>
     const typename B::Float *surf_eps_add = nullptr,
     const typename B::Float *surf_sig_add = nullptr,
     const typename B::Float *plasma_wp2_v = nullptr,
-    const typename B::Float *plasma_nu_v = nullptr) {
+    const typename B::Float *plasma_nu_v = nullptr,
+    const CoreBondParams<B> *cb = nullptr) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
     using Vec2   = typename B::Vec2;
@@ -723,35 +744,63 @@ template <ex::FieldBackend B>
 
     // Two-way magnetic Curie roll-off at local physical temperature T_phys = T_aero + dT_EM
     // (detach transient dT_EM inside curie_m to keep backward AD acyclic while preserving exact dL/dT_aero & live forward coupling)
-    Float t_phys   = t_aero_cc + dr::detach(T);
-    Float c_arg    = dr::clip((t_phys - static_cast<Scalar>(kCurieTempC)) *
-                              static_cast<Scalar>(1.0 / kCurieWidthC),
-                              Float(Scalar(-40)), Float(Scalar(40)));
-    Float curie_m  = dr::rcp(Scalar(1) + dr::exp(c_arg));
-    Float mu_s_eff = Scalar(1) + (mu_solid_cc - Scalar(1)) * curie_m;
-    Float sm_s_eff = sigm_solid_cc * curie_m;
+    Float t_phys    = t_aero_cc + dr::detach(T);
+    Float c_arg_lo  = dr::clip((t_phys - static_cast<Scalar>(kCurieTempC)) *
+                               static_cast<Scalar>(1.0 / kCurieWidthC),
+                               Float(Scalar(-40)), Float(Scalar(40)));
+    Float curie_lo  = dr::rcp(Scalar(1) + dr::exp(c_arg_lo));
+    Float curie_mu  = curie_lo;
+    Float curie_sm  = curie_lo;
+    if (cb != nullptr && (cb->low_curie_mu != nullptr || cb->low_curie_sm != nullptr)) {
+        Float c_arg_hi = dr::clip((t_phys - static_cast<Scalar>(kCurieIronC)) *
+                                  static_cast<Scalar>(1.0 / kCurieWidthC),
+                                  Float(Scalar(-40)), Float(Scalar(40)));
+        Float curie_hi = dr::rcp(Scalar(1) + dr::exp(c_arg_hi));
+        if (cb->low_curie_mu != nullptr)
+            curie_mu = curie_hi + (*cb->low_curie_mu) * (curie_lo - curie_hi);
+        if (cb->low_curie_sm != nullptr)
+            curie_sm = curie_hi + (*cb->low_curie_sm) * (curie_lo - curie_hi);
+    }
+    Float mu_s_eff = Scalar(1) + (mu_solid_cc - Scalar(1)) * curie_mu;
+    Float sm_s_eff = sigm_solid_cc * curie_sm;
 
-    // Void-free dual-phase composite inside coating (Porous_SiO2_Core at rho=0 -> active material at rho=1);
-    // free-space air outside coating (coat_win_cc == 0), plus optional weather/fouling surface film.
+    // Void-free dual-phase composite inside coating (solid core matrix at rho=0 -> active material at rho=1);
+    // free-space air outside coating (coat_win_cc == 0), plus optional weather film & PEC adhesive bondline.
+    const double core_eps = (cb != nullptr) ? cb->core_eps_r : kCoreEpsR;
+    const double core_kap = (cb != nullptr) ? cb->core_kappa : kCoreKappa;
     const Scalar q_eps = static_cast<Scalar>(mat.ramp_q_eps);
     const Scalar q_sig = static_cast<Scalar>(mat.ramp_q_sig);
     const Scalar q_kap = static_cast<Scalar>(mat.ramp_q_kap);
     Float w_eps    = rho_win / (Scalar(1) + q_eps * (Scalar(1) - rho_win));
     Float w_sig    = rho_win / (Scalar(1) + q_sig * (Scalar(1) - rho_win));
     Float w_kap    = rho_win / (Scalar(1) + q_kap * (Scalar(1) - rho_win));
-    Float eps_base = Scalar(1) + coat_win_cc * static_cast<Scalar>(kCoreEpsR - 1.0);
+    Float eps_base = Scalar(1) + coat_win_cc * static_cast<Scalar>(core_eps - 1.0);
     Float kap_base = static_cast<Scalar>(mat.kappa_void) +
-                     coat_win_cc * static_cast<Scalar>(kCoreKappa - mat.kappa_void);
+                     coat_win_cc * static_cast<Scalar>(core_kap - mat.kappa_void);
 
     Float eps_cc  = eps_base + w_eps * (eps_solid_cc - eps_base);
     Float sige_cc = w_sig * sige_solid_cc;
+    Float mu_cc   = Scalar(1) + w_eps * (mu_s_eff - Scalar(1));
+    Float sigm_cc = w_sig * sm_s_eff;
+    Float kap_cc  = kap_base + w_kap * (kap_solid_cc - kap_base);
+
+    // Explicit finite-thickness adhesive / bondline interlayer sub-cell homogenization at right PEC wall
+    if (cb != nullptr && cb->bond_em_frac != nullptr) {
+        const Float &fb = *(cb->bond_em_frac);
+        eps_cc  = eps_cc  * (Scalar(1) - fb) + fb * static_cast<Scalar>(cb->bond_eps_r);
+        sige_cc = sige_cc * (Scalar(1) - fb) + fb * static_cast<Scalar>(cb->bond_sigma);
+        mu_cc   = mu_cc   * (Scalar(1) - fb) + fb;
+        sigm_cc = sigm_cc * (Scalar(1) - fb);
+    }
+    if (cb != nullptr && cb->bond_th_frac != nullptr) {
+        const Float &ft = *(cb->bond_th_frac);
+        kap_cc = dr::rcp((Scalar(1) - ft) * dr::rcp(dr::maximum(kap_cc, Float(Scalar(1e-8)))) +
+                         ft * static_cast<Scalar>(1.0 / std::max(1e-8, cb->bond_kappa)));
+    }
     if (surf_eps_add != nullptr)
         eps_cc = eps_cc + (*surf_eps_add);
     if (surf_sig_add != nullptr)
         sige_cc = sige_cc + (*surf_sig_add);
-    Float mu_cc   = Scalar(1) + w_eps * (mu_s_eff - Scalar(1));
-    Float sigm_cc = w_sig * sm_s_eff;
-    Float kap_cc  = kap_base + w_kap * (kap_solid_cc - kap_base);
 
     Float mu_fx   = stag.cell_to_fx(mu_cc);
     Float mu_fy   = stag.cell_to_fy(mu_cc);
@@ -841,7 +890,8 @@ template <ex::FieldBackend B>
     const typename B::Float *plasma_wp2_fy = nullptr,
     const typename B::Float *plasma_nu_fy = nullptr,
     const typename B::Float *plasma_wp2_fx = nullptr,
-    const typename B::Float *plasma_nu_fx = nullptr) {
+    const typename B::Float *plasma_nu_fx = nullptr,
+    const CoreBondParams<B> *cb = nullptr) {
     using Scalar = typename B::Scalar;
     using Float  = typename B::Float;
     using Vec2   = typename B::Vec2;
@@ -855,32 +905,59 @@ template <ex::FieldBackend B>
     Float hdt   = Scalar(0.5) * dt_op;
 
     Float t_phys   = t_aero_cc + dr::detach(T);
-    Float c_arg    = dr::clip((t_phys - static_cast<Scalar>(kCurieTempC)) *
+    Float c_arg_lo = dr::clip((t_phys - static_cast<Scalar>(kCurieTempC)) *
                               static_cast<Scalar>(1.0 / kCurieWidthC),
                               Float(Scalar(-40)), Float(Scalar(40)));
-    Float curie_m  = dr::rcp(Scalar(1) + dr::exp(c_arg));
-    Float mu_s_eff = Scalar(1) + (mu_solid_cc - Scalar(1)) * curie_m;
-    Float sm_s_eff = sigm_solid_cc * curie_m;
+    Float curie_lo = dr::rcp(Scalar(1) + dr::exp(c_arg_lo));
+    Float curie_mu = curie_lo;
+    Float curie_sm = curie_lo;
+    if (cb != nullptr && (cb->low_curie_mu != nullptr || cb->low_curie_sm != nullptr)) {
+        Float c_arg_hi = dr::clip((t_phys - static_cast<Scalar>(kCurieIronC)) *
+                                  static_cast<Scalar>(1.0 / kCurieWidthC),
+                                  Float(Scalar(-40)), Float(Scalar(40)));
+        Float curie_hi = dr::rcp(Scalar(1) + dr::exp(c_arg_hi));
+        if (cb->low_curie_mu != nullptr)
+            curie_mu = curie_hi + (*cb->low_curie_mu) * (curie_lo - curie_hi);
+        if (cb->low_curie_sm != nullptr)
+            curie_sm = curie_hi + (*cb->low_curie_sm) * (curie_lo - curie_hi);
+    }
+    Float mu_s_eff = Scalar(1) + (mu_solid_cc - Scalar(1)) * curie_mu;
+    Float sm_s_eff = sigm_solid_cc * curie_sm;
 
+    const double core_eps = (cb != nullptr) ? cb->core_eps_r : kCoreEpsR;
+    const double core_kap = (cb != nullptr) ? cb->core_kappa : kCoreKappa;
     const Scalar q_eps = static_cast<Scalar>(mat.ramp_q_eps);
     const Scalar q_sig = static_cast<Scalar>(mat.ramp_q_sig);
     const Scalar q_kap = static_cast<Scalar>(mat.ramp_q_kap);
     Float w_eps    = rho_win / (Scalar(1) + q_eps * (Scalar(1) - rho_win));
     Float w_sig    = rho_win / (Scalar(1) + q_sig * (Scalar(1) - rho_win));
     Float w_kap    = rho_win / (Scalar(1) + q_kap * (Scalar(1) - rho_win));
-    Float eps_base = Scalar(1) + coat_win_cc * static_cast<Scalar>(kCoreEpsR - 1.0);
+    Float eps_base = Scalar(1) + coat_win_cc * static_cast<Scalar>(core_eps - 1.0);
     Float kap_base = static_cast<Scalar>(mat.kappa_void) +
-                     coat_win_cc * static_cast<Scalar>(kCoreKappa - mat.kappa_void);
+                     coat_win_cc * static_cast<Scalar>(core_kap - mat.kappa_void);
 
     Float eps_cc  = eps_base + w_eps * (eps_solid_cc - eps_base);
     Float sige_cc = w_sig * sige_solid_cc;
+    Float mu_cc   = Scalar(1) + w_eps * (mu_s_eff - Scalar(1));
+    Float sigm_cc = w_sig * sm_s_eff;
+    Float kap_cc  = kap_base + w_kap * (kap_solid_cc - kap_base);
+
+    if (cb != nullptr && cb->bond_em_frac != nullptr) {
+        const Float &fb = *(cb->bond_em_frac);
+        eps_cc  = eps_cc  * (Scalar(1) - fb) + fb * static_cast<Scalar>(cb->bond_eps_r);
+        sige_cc = sige_cc * (Scalar(1) - fb) + fb * static_cast<Scalar>(cb->bond_sigma);
+        mu_cc   = mu_cc   * (Scalar(1) - fb) + fb;
+        sigm_cc = sigm_cc * (Scalar(1) - fb);
+    }
+    if (cb != nullptr && cb->bond_th_frac != nullptr) {
+        const Float &ft = *(cb->bond_th_frac);
+        kap_cc = dr::rcp((Scalar(1) - ft) * dr::rcp(dr::maximum(kap_cc, Float(Scalar(1e-8)))) +
+                         ft * static_cast<Scalar>(1.0 / std::max(1e-8, cb->bond_kappa)));
+    }
     if (surf_eps_add != nullptr)
         eps_cc = eps_cc + (*surf_eps_add);
     if (surf_sig_add != nullptr)
         sige_cc = sige_cc + (*surf_sig_add);
-    Float mu_cc   = Scalar(1) + w_eps * (mu_s_eff - Scalar(1));
-    Float sigm_cc = w_sig * sm_s_eff;
-    Float kap_cc  = kap_base + w_kap * (kap_solid_cc - kap_base);
 
     Float eps_fy  = stag.cell_to_fy(eps_cc);
     Float eps_fx  = stag.cell_to_fx(eps_cc);
@@ -2236,39 +2313,32 @@ template <ex::FieldBackend B>
     const std::filesystem::path vtk_dir   = study_dir / "trajectory_vtk";
     std::filesystem::create_directories(evo_dir);
 
-    constexpr size_t kNumMats = 6;
-    // Void-free Mach 0-4.8 aerospace RF / magnetic / thermal / CTE / mass catalog:
-    //   Core (rho = 0 inside coating): Porous_SiO2_Core (solid syntactic ceramic, eps=1.45, kap=6e-4, mass=0.45, Tmax=950 C, CTE=0.55)
-    //   0. Porous_Si3N4:     sintered low-index ceramic radome (eps=1.95, sig=0.25, kap=1.6e-3, mass=1.25, Tmax=1200 C, CTE=3.2)
-    //   1. Quartz_Polyimide: lighter polymer-matrix radome (eps=2.30, sig=0.30, kap=9.0e-4, mass=1.10, Tmax=300 C, CTE=6.5)
-    //   2. SiC_f_SiO2:       intermediate SiC-fiber/silica ceramic matcher (eps=3.60, sig=7.50, kap=2.8e-3, mass=1.85, Tmax=1150 C, CTE=2.8)
-    //   3. SiC_CMC:          dense high-loss ceramic absorber & heat spreader (eps=5.80, sig=16.0, kap=5.0e-3, mass=2.50, Tmax=1350 C, CTE=4.2)
-    //   4. Al2O3_SiC:        alumina-SiC nanocomposite CTE-bridge absorber for Ti/Inconel PEC (eps=7.2, sig=14.0, kap=4.2e-3, mass=3.40, Tmax=1300 C, CTE=7.4)
-    //   5. NiZn_Ferrite:     magnetic ferrite-elastomer RAM (mu=3.2, sigm=20.0, kap=1.2e-3, mass=4.20, Tmax=210 C, Tc=200 C, CTE=8.5)
-    //   Note: cost_index is a dimensionless relative complexity placeholder (not vendor $/m^2).
-    const std::array<MaterialCatalogEntry, kNumMats> catalog {{
-        { "Porous_Si3N4",     1.95,  0.25, 1.0,  0.0, 1.6e-3, 1.25, 2.0, 1200.0, 1.0e5, 3.2, { 0.45f, 0.80f, 0.88f } },
-        { "Quartz_Polyimide", 2.30,  0.30, 1.0,  0.0, 9.0e-4, 1.10, 1.2,  300.0, 1.0e5, 6.5, { 0.72f, 0.85f, 0.96f } },
-        { "SiC_f_SiO2",       3.60,  7.50, 1.0,  0.0, 2.8e-3, 1.85, 2.4, 1150.0, 1.0e5, 2.8, { 0.85f, 0.68f, 0.25f } },
-        { "SiC_CMC",          5.80, 16.00, 1.0,  0.0, 5.0e-3, 2.50, 3.0, 1350.0, 1.0e5, 4.2, { 0.85f, 0.42f, 0.14f } },
-        { "Al2O3_SiC",        7.20, 14.00, 1.0,  0.0, 4.2e-3, 3.40, 2.8, 1300.0, 1.0e5, 7.4, { 0.64f, 0.20f, 0.24f } },
-        { "NiZn_Ferrite",     7.50,  2.50, 3.2, 20.0, 1.2e-3, 4.20, 4.0,  210.0, 200.0, 8.5, { 0.36f, 0.16f, 0.48f } },
-    }};
+    constexpr size_t kNumMats = kCatalogSize;
+    const auto &catalog       = cfg.use_polymer_cat ? polymer_magnetic_catalog() : ceramic_hightemp_catalog();
+    const CoreMatrixSpec &core = cfg.core;
+    const AdhesiveSpec &active_adh = find_adhesive(cfg.adhesive);
+    const PecSubstrateSpec &active_sub = find_substrate(cfg.substrate);
+    const double f0_run = cfg.carrier_f0;
 
     std::array<Scalar, kNumMats> eps_cat {}, sige_cat {}, mu_cat {}, sigm_cat {}, kap_cat {};
     std::array<Scalar, kNumMats> mass_cat {}, cost_cat {}, tmax_cat {}, cte_cat {};
-    double max_kappa = 0.0;
+    std::array<Scalar, kNumMats> dmu_lo_cat {}, sm_lo_cat {}, dmu_all_cat {};
+    double max_kappa = std::max(core.kappa, active_adh.kappa);
     for (size_t k = 0; k < kNumMats; ++k) {
-        eps_cat[k]  = static_cast<Scalar>(catalog[k].eps_r);
-        sige_cat[k] = static_cast<Scalar>(catalog[k].sigma);
-        mu_cat[k]   = static_cast<Scalar>(catalog[k].mu_r);
-        sigm_cat[k] = static_cast<Scalar>(catalog[k].sigma_m);
-        kap_cat[k]  = static_cast<Scalar>(catalog[k].kappa);
-        mass_cat[k] = static_cast<Scalar>(catalog[k].mass_index);
-        cost_cat[k] = static_cast<Scalar>(catalog[k].cost_index);
-        tmax_cat[k] = static_cast<Scalar>(catalog[k].t_max_c);
-        cte_cat[k]  = static_cast<Scalar>(catalog[k].cte_ppm);
-        max_kappa   = std::max(max_kappa, catalog[k].kappa);
+        eps_cat[k]     = static_cast<Scalar>(catalog[k].eps_r);
+        sige_cat[k]    = static_cast<Scalar>(catalog[k].sigma);
+        mu_cat[k]      = static_cast<Scalar>(catalog[k].mu_r);
+        sigm_cat[k]    = static_cast<Scalar>(catalog[k].sigma_m);
+        kap_cat[k]     = static_cast<Scalar>(catalog[k].kappa);
+        mass_cat[k]    = static_cast<Scalar>(catalog[k].mass_index);
+        cost_cat[k]    = static_cast<Scalar>(catalog[k].cost_index);
+        tmax_cat[k]    = static_cast<Scalar>(catalog[k].t_max_c);
+        cte_cat[k]     = static_cast<Scalar>(catalog[k].cte_ppm);
+        const bool is_lo_tc = (catalog[k].t_curie_c < 300.0);
+        dmu_all_cat[k] = static_cast<Scalar>(std::max(0.0, catalog[k].mu_r - 1.0));
+        dmu_lo_cat[k]  = is_lo_tc ? dmu_all_cat[k] : Scalar(0);
+        sm_lo_cat[k]   = is_lo_tc ? sigm_cat[k] : Scalar(0);
+        max_kappa      = std::max(max_kappa, catalog[k].kappa);
     }
 
     const double coat_min_x = cfg.coat_min_x;
@@ -2472,6 +2542,72 @@ template <ex::FieldBackend B>
     Float rain_sig_add = surf_film_cc * Scalar(3.8);
     dr::eval(rain_eps_add, rain_sig_add);
 
+    // Resolution-independent rightmost 1-cell column inside coating immediately adjacent to PEC (adhesive/braze bondline)
+    auto make_back_col_mask = [&](const Float &x_arr) -> Float {
+        auto xh = B::to_host(x_arr);
+        double max_cx = -1e9;
+        for (size_t i = 0; i < xh.size(); ++i) {
+            double xv = static_cast<double>(xh[i]);
+            if (xv >= coat_min_x && xv < coat_max_x)
+                max_cx = std::max(max_cx, xv);
+        }
+        std::vector<Scalar> bm(xh.size(), Scalar(0));
+        for (size_t i = 0; i < xh.size(); ++i) {
+            if (std::abs(static_cast<double>(xh[i]) - max_cx) < 0.25 * dx)
+                bm[i] = Scalar(1);
+        }
+        Float out = B::from_host(bm);
+        dr::eval(out);
+        return out;
+    };
+    Float bond_col_cc   = make_back_col_mask(cx);
+    Float bond_col_tile = make_back_col_mask(tile_stag.cc_x());
+    const double dx_lam = dx * f0_run;
+
+    struct BondlineState {
+        Float em_frac_cc;
+        Float th_frac_cc;
+        Float th_frac_tile;
+        double f_em     = 0.0;
+        double f_th     = 0.0;
+        double core_eps = 1.45;
+        double core_kap = 6.0e-4;
+        double bond_eps = 1.0;
+        double bond_sig = 0.0;
+        double bond_kap = 5.0e-3;
+
+        [[nodiscard]] detail::CoreBondParams<B> view(const Float *low_c_mu = nullptr,
+                                                     const Float *low_c_sm = nullptr) const {
+            detail::CoreBondParams<B> p;
+            p.core_eps_r   = core_eps;
+            p.core_kappa   = core_kap;
+            p.bond_em_frac = (f_em > 1e-6) ? &em_frac_cc : nullptr;
+            p.bond_th_frac = (f_th > 1e-6) ? &th_frac_cc : nullptr;
+            p.bond_eps_r   = bond_eps;
+            p.bond_sigma   = bond_sig;
+            p.bond_kappa   = bond_kap;
+            p.low_curie_mu = low_c_mu;
+            p.low_curie_sm = low_c_sm;
+            return p;
+        }
+    };
+    auto build_bondline_state = [&](const AdhesiveSpec &adh) -> BondlineState {
+        BondlineState bs;
+        bs.f_th         = std::clamp(adh.thick_lam0 / std::max(1e-9, dx_lam), 0.0, 0.95);
+        bs.f_em         = adh.is_conductive ? 0.0 : bs.f_th;
+        bs.em_frac_cc   = bond_col_cc   * static_cast<Scalar>(bs.f_em);
+        bs.th_frac_cc   = bond_col_cc   * static_cast<Scalar>(bs.f_th);
+        bs.th_frac_tile = bond_col_tile * static_cast<Scalar>(bs.f_th);
+        dr::eval(bs.em_frac_cc, bs.th_frac_cc, bs.th_frac_tile);
+        bs.core_eps = core.eps_r;
+        bs.core_kap = core.kappa;
+        bs.bond_eps = adh.eps_r;
+        bs.bond_sig = adh.sigma;
+        bs.bond_kap = adh.kappa;
+        return bs;
+    };
+    BondlineState active_bond = build_bondline_state(active_adh);
+
     // Smooth 4-cell (~0.27 lambda_0) shock/boundary-layer plasma sheath profile strictly upstream of coat_min_x
     // Peaks ~1.5 cells off the wall (hot shock layer), drops slightly at cooled wall (surface recombination), tapers cleanly to vacuum
     Float plasma_prof_cc;
@@ -2499,7 +2635,7 @@ template <ex::FieldBackend B>
         Float wp2_fy, nu_fy;
         Float wp2_fx, nu_fx;
     };
-    const double omega0_rad = 2.0 * std::numbers::pi * detail::kCarrierFreq;
+    const double omega0_rad = 2.0 * std::numbers::pi * f0_run;
     auto build_plasma_sheath = [&](double fp_f0, double nu_w0) -> PlasmaSheathFields {
         PlasmaSheathFields ps;
         if (fp_f0 <= 1e-6)
@@ -2637,7 +2773,7 @@ template <ex::FieldBackend B>
                     c.free_probes[s][p] = static_cast<double>(pr_h[p]);
 
                 Scalar t_cur = static_cast<Scalar>(static_cast<double>(s) * dt_d);
-                Float src    = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt_s, cfg.broadband_pulse);
+                Float src    = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt_s, cfg.broadband_pulse, 1.0, f0_run);
                 y_free = c.is_te
                              ? detail::step_coupled_te_thermal_fields<B>(
                                    y_free, dt_s, stag, pml_cc, pml_fx, pml_fy, zero_rho,
@@ -2662,7 +2798,7 @@ template <ex::FieldBackend B>
                     c.pec_scat_probes[s][p] = static_cast<double>(pr_h[p]) - c.free_probes[s][p];
 
                 Scalar t_cur = static_cast<Scalar>(static_cast<double>(s) * dt_d);
-                Float src    = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt_s, cfg.broadband_pulse);
+                Float src    = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt_s, cfg.broadband_pulse, 1.0, f0_run);
                 y_pec = c.is_te
                             ? detail::step_coupled_te_thermal_fields<B>(
                                   y_pec, dt_s, stag, pml_cc, pml_fx, pml_fy, zero_rho,
@@ -2678,9 +2814,10 @@ template <ex::FieldBackend B>
             c.inv_pec_energy  = static_cast<Scalar>(1.0 / c.pec_refl_energy);
         }
     }
-    std::cout << "[study3] grid=" << nx << "x" << ny << " (Lx=1.00, Ly=" << std::fixed << std::setprecision(2)
-              << y_max << "), tiles=" << n_tiles << " (Py=" << std::setprecision(3)
-              << (static_cast<double>(ny_tile) * dy * detail::kCarrierFreq) << " lambda0), sym_y="
+    std::cout << "[study3] profile=" << cfg.profile_id << " (" << active_sub.name << " + " << active_adh.id
+              << ") grid=" << nx << "x" << ny << " (f0=" << std::fixed << std::setprecision(2) << f0_run
+              << ", d=" << std::setprecision(3) << ((coat_max_x - coat_min_x) * f0_run) << " lambda0), tiles="
+              << n_tiles << " (Py=" << (static_cast<double>(ny_tile) * dy * f0_run) << " lambda0), sym_y="
               << (cfg.mirror_sym_y ? 1 : 0) << ", skin=" << std::setprecision(1)
               << (cfg.flush_outer_skin ? cfg.skin_cells : 0.0) << " cells, E_pec(tm0/30/45,te0/45)="
               << std::setprecision(4) << cases[0].pec_refl_energy << "/" << cases[1].pec_refl_energy << "/"
@@ -2786,32 +2923,64 @@ template <ex::FieldBackend B>
         .mode              = ex::KrylovAdjointMode::Detached,
     };
 
-    auto make_kap_tile = [&](const Float &rho_tile, const Float &kap_l) -> Float {
+    auto make_kap_tile_bond = [&](const Float &rho_tile, const Float &kap_l,
+                                  const BondlineState &bs) -> Float {
         Float w_k    = rho_tile / (Scalar(1) + q_kap_s * (Scalar(1) - rho_tile));
         Float k_sol  = dr::gather<Float>(kap_l, tile_layer_idx);
         Float k_base = static_cast<Scalar>(mat.kappa_void) +
-                       coat_win_tile * static_cast<Scalar>(detail::kCoreKappa - mat.kappa_void);
-        return k_base + w_k * (k_sol - k_base);
+                       coat_win_tile * static_cast<Scalar>(core.kappa - mat.kappa_void);
+        Float k_out  = k_base + w_k * (k_sol - k_base);
+        if (bs.f_th > 1e-6) {
+            k_out = dr::rcp((Scalar(1) - bs.th_frac_tile) * dr::rcp(dr::maximum(k_out, Float(Scalar(1e-8)))) +
+                            bs.th_frac_tile * static_cast<Scalar>(1.0 / std::max(1e-8, bs.bond_kap)));
+        }
+        return k_out;
+    };
+    auto make_kap_tile = [&](const Float &rho_tile, const Float &kap_l) -> Float {
+        return make_kap_tile_bond(rho_tile, kap_l, active_bond);
     };
 
-    auto apply_aero_L_h = [&](const Float &u_tile, const Float &kap_tile, double h_aero_val) -> Float {
+    auto apply_aero_L_h = [&](const Float &u_tile, const Float &kap_tile, double h_aero_val,
+                              double h_rad_val = 0.0) -> Float {
         Float k_fx = tile_stag.cell_to_fx_harmonic(kap_tile) * aero_inner_fx;
         Float k_fy = tile_stag.cell_to_fy_harmonic(kap_tile) * aero_inner_fy;
         typename B::Vec2 g_u = tile_stag.grad_cell_to_faces(u_tile);
-        Float diff = -tile_stag.div_faces_to_cell(k_fx * g_u.x(), k_fy * g_u.y());
-        Float f_rob = front_bc_mask * static_cast<Scalar>(h_aero_val / dx);
+        Float diff  = -tile_stag.div_faces_to_cell(k_fx * g_u.x(), k_fy * g_u.y());
+        Float f_rob = front_bc_mask * static_cast<Scalar>((h_aero_val + h_rad_val) / dx);
         return diff + f_rob * u_tile + pin_bc_c * u_tile;
     };
 
     auto apply_aero_L = [&](const Float &u_tile, const Float &kap_tile) -> Float {
-        return apply_aero_L_h(u_tile, kap_tile, cfg.h_aero_conv);
+        return apply_aero_L_h(u_tile, kap_tile, cfg.h_aero_conv, 0.0);
     };
 
-    auto solve_aero_u1_h = [&](const Float &kap_tile_det, double h_aero_val) -> Float {
-        auto mv  = [&](const Float &v) -> Float { return apply_aero_L_h(v, kap_tile_det, h_aero_val); };
-        Float rh = front_bc_mask * static_cast<Scalar>(h_aero_val / dx);
-        Float u1 = ex::solve_linear_adjoint<B>(mv, rh, true, aero_cg_cfg).solution;
-        dr::eval(u1);
+    auto solve_aero_u1_h = [&](const Float &kap_tile_det, double h_aero_val,
+                               double t_rec_ref = 0.0, double t_back_ref = 0.0,
+                               double t_atm_ref = -50.0) -> Float {
+        double h_rad = 0.0;
+        Float u1     = B::zeros(nx * ny_tile);
+        const int n_it = (cfg.rad_emissivity > 1e-4 && t_rec_ref > 250.0) ? 3 : 1;
+        for (int it = 0; it < n_it; ++it) {
+            auto mv  = [&](const Float &v) -> Float { return apply_aero_L_h(v, kap_tile_det, h_aero_val, h_rad); };
+            // Radiative cooling pulls front wall toward ambient sky t_atm_ref
+            double rad_rhs_scale = (t_rec_ref > t_back_ref + 1.0)
+                                       ? ((t_atm_ref - t_back_ref) / (t_rec_ref - t_back_ref))
+                                       : 0.0;
+            Float rh = front_bc_mask * static_cast<Scalar>((h_aero_val + h_rad * rad_rhs_scale) / dx);
+            u1       = ex::solve_linear_adjoint<B>(mv, rh, true, aero_cg_cfg).solution;
+            dr::eval(u1);
+            if (n_it > 1) {
+                Float u_f = dr::max(u1 * front_bc_mask);
+                dr::eval(u_f);
+                double tw_c = t_back_ref + (t_rec_ref - t_back_ref) * static_cast<double>(u_f[0]);
+                double tw_k = std::max(220.0, tw_c + 273.15);
+                double ta_k = std::max(180.0, t_atm_ref + 273.15);
+                // Stefan-Boltzmann radiative heat-transfer coeff mapped to solver dimensionless h_aero units (1 W/m^2K = 2.083e-4)
+                double h_rad_wm2k = cfg.rad_emissivity * 5.6703744e-8 *
+                                    (tw_k * tw_k + ta_k * ta_k) * (tw_k + ta_k);
+                h_rad = h_rad_wm2k * (0.025 / 120.0);
+            }
+        }
         return u1;
     };
 
@@ -2839,13 +3008,25 @@ template <ex::FieldBackend B>
             v_deg       = v_deg + wk_cc * ov_k;
         }
         // Scale-invariant coating-normalized p=4 RMS + p=2 mean exceedance (no sqrt(N_coat) explosion!)
-        Float ov_core = dr::maximum(Float(Scalar(0)), t_phys_c - static_cast<Scalar>(detail::kCoreTMaxC));
+        Float ov_core = dr::maximum(Float(Scalar(0)), t_phys_c - static_cast<Scalar>(core.t_max_c));
         Float exc_n   = (rho_c * v_deg + coat_win_cc * (Scalar(1) - rho_c) * ov_core) * Scalar(1.0 / 50.0);
         Float e2      = exc_n * exc_n;
         Float e4_mean = dr::sum(e2 * e2) * inv_full_coat_cells;
         constexpr Scalar eps_th = Scalar(1e-8);
         Float pk_term = dr::sqrt(e4_mean + eps_th * eps_th) - eps_th;
         return w_th_pk * pk_term + w_th_mean * dr::sum(e2) * inv_full_coat_cells;
+    };
+
+    // Helper computing detached layer-wise low-Curie (Tc = 200 C) magnetic fraction [0, 1] for dual-Curie accuracy
+    auto build_low_curie_fracs = [&](const std::array<Float, kNumMats> &w_l) -> std::pair<Float, Float> {
+        Float dmu_all = ex::mix_material_property<B>(std::span<const Float>(w_l), std::span<const Scalar>(dmu_all_cat));
+        Float dmu_lo  = ex::mix_material_property<B>(std::span<const Float>(w_l), std::span<const Scalar>(dmu_lo_cat));
+        Float sm_all  = ex::mix_material_property<B>(std::span<const Float>(w_l), std::span<const Scalar>(sigm_cat));
+        Float sm_lo   = ex::mix_material_property<B>(std::span<const Float>(w_l), std::span<const Scalar>(sm_lo_cat));
+        Float fmu_cc  = dr::gather<Float>(dmu_lo / dr::maximum(dmu_all, Float(Scalar(1e-6))), cell_layer_idx);
+        Float fsm_cc  = dr::gather<Float>(sm_lo  / dr::maximum(sm_all,  Float(Scalar(1e-6))), cell_layer_idx);
+        dr::eval(fmu_cc, fsm_cc);
+        return { std::move(fmu_cc), std::move(fsm_cc) };
     };
 
     struct CaseEval {
@@ -2876,9 +3057,13 @@ template <ex::FieldBackend B>
                                   const Float *coat_override = nullptr,
                                   const Float *surf_eps = nullptr,
                                   const Float *surf_sig = nullptr,
-                                  const PlasmaSheathFields *plasma = nullptr) -> CaseEval {
+                                  const PlasmaSheathFields *plasma = nullptr,
+                                  const detail::CoreBondParams<B> *cb_override = nullptr) -> CaseEval {
         const Float &active_coat = (coat_override != nullptr) ? (*coat_override) : coat_win_cc;
         const bool p_on          = (plasma != nullptr && plasma->active);
+        auto [fmu_cc, fsm_cc]    = build_low_curie_fracs(w_l_det);
+        detail::CoreBondParams<B> cb_def = active_bond.view(&fmu_cc, &fsm_cc);
+        const detail::CoreBondParams<B> *cb_ptr = (cb_override != nullptr) ? cb_override : &cb_def;
         Float rho_leaf   = dr::detach(rho_full_det);
         Float eps_leaf   = dr::detach(eps_l_det);
         Float sige_leaf  = dr::detach(sige_l_det);
@@ -2908,19 +3093,19 @@ template <ex::FieldBackend B>
             Float mu_cc   = dr::gather<Float>(mu_leaf,   cell_layer_idx);
             Float sigm_cc = dr::gather<Float>(sigm_leaf, cell_layer_idx);
             Float kap_cc  = dr::gather<Float>(kap_leaf,  cell_layer_idx);
-            Float src     = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt, cfg.broadband_pulse);
+            Float src     = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt, cfg.broadband_pulse, 1.0, f0_run);
             return c.is_te
                        ? detail::step_coupled_te_magnetic_thermal<B>(
                              ys, dt, stag, pml_cc, pml_fx, pml_fy, rho_leaf, active_coat,
                              eps_cc, sige_cc, mu_cc, sigm_cc, kap_cc, taero_leaf, src, te_ids, mat,
                              &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig,
                              p_on ? &plasma->wp2_fy : nullptr, p_on ? &plasma->nu_fy : nullptr,
-                             p_on ? &plasma->wp2_fx : nullptr, p_on ? &plasma->nu_fx : nullptr)
+                             p_on ? &plasma->wp2_fx : nullptr, p_on ? &plasma->nu_fx : nullptr, cb_ptr)
                        : detail::step_coupled_tm_magnetic_thermal<B>(
                              ys, dt, stag, pml_fx, pml_fy, pml_v, rho_leaf, active_coat,
                              eps_cc, sige_cc, mu_cc, sigm_cc, kap_cc, taero_leaf, src, tm_ids, mat,
                              &non_pec_v, &non_pec_cc, surf_eps, surf_sig,
-                             p_on ? &plasma->wp2_v : nullptr, p_on ? &plasma->nu_v : nullptr);
+                             p_on ? &plasma->wp2_v : nullptr, p_on ? &plasma->nu_v : nullptr, cb_ptr);
         };
         auto dt_fn = [&](const ex::SimulationState<B> &, Scalar) -> Scalar { return dt_s; };
 
@@ -2998,7 +3183,10 @@ template <ex::FieldBackend B>
 
     std::ofstream hist_csv(study_dir / "study3_layer_history.csv", std::ios::trunc);
     EXIGENCE_CHECK(hist_csv.is_open(), "Failed to open study3_layer_history.csv");
-    hist_csv << "epoch,layer,p_si3n4,p_quartz,p_sicf,p_sic,p_al2o3sic,p_ferrite\n" << std::setprecision(6);
+    hist_csv << "epoch,layer";
+    for (size_t k = 0; k < kNumMats; ++k)
+        hist_csv << ",p_" << catalog[k].name;
+    hist_csv << "\n" << std::setprecision(6);
 
     Study3Summary summary;
     summary.design_dofs = ds.total_dofs();
@@ -3247,13 +3435,13 @@ template <ex::FieldBackend B>
         Float mass_l     = ex::mix_material_property<B>(std::span<const Float>(w_l_att), std::span<const Scalar>(mass_cat));
         Float cost_l     = ex::mix_material_property<B>(std::span<const Float>(w_l_att), std::span<const Scalar>(cost_cat));
 
-        // Void-free monolithic areal mass & cost: solid active material + Porous_SiO2_Core matrix
+        // Void-free monolithic areal mass & cost: solid active material + regime solid core matrix
         Float mass_tile  = dr::gather<Float>(mass_l, tile_layer_idx);
         Float cost_tile  = dr::gather<Float>(cost_l, tile_layer_idx);
         Float core_w     = coat_win_tile * (Scalar(1) - rn_tile_att);
-        Float areal_mass = dr::sum(rn_tile_w * mass_tile + core_w * static_cast<Scalar>(detail::kCoreMass)) *
+        Float areal_mass = dr::sum(rn_tile_w * mass_tile + core_w * static_cast<Scalar>(core.mass_index)) *
                            inv_tile_coat_cells;
-        Float areal_cost = dr::sum(rn_tile_w * cost_tile + core_w * static_cast<Scalar>(detail::kCoreCost)) *
+        Float areal_cost = dr::sum(rn_tile_w * cost_tile + core_w * static_cast<Scalar>(core.cost_index)) *
                            inv_tile_coat_cells;
         Float mass_exc   = dr::maximum(Float(Scalar(0)), areal_mass - static_cast<Scalar>(cfg.mass_limit));
 
@@ -3455,10 +3643,16 @@ template <ex::FieldBackend B>
     Float sm_snap_cc  = dr::gather<Float>(B::from_host(snap_sigm), cell_layer_idx);
     Float kap_snap_cc = dr::gather<Float>(snap_kap_l,              cell_layer_idx);
     Float kap_tile_f  = make_kap_tile(rn_tile_f, snap_kap_l);
-    dr::eval(eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc, kap_tile_f);
-    Float u1_tile_snap  = solve_aero_u1(kap_tile_f);
+    std::vector<Scalar> snap_lo_tc(n_layers, Scalar(0));
+    for (size_t l = 0; l < n_layers; ++l)
+        snap_lo_tc[l] = (catalog[layer_winner[l]].t_curie_c < 300.0) ? Scalar(1) : Scalar(0);
+    Float snap_lo_tc_cc = dr::gather<Float>(B::from_host(snap_lo_tc), cell_layer_idx);
+    Float all_ones_cc   = B::ones(n_cells);
+    dr::eval(eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc, kap_tile_f, snap_lo_tc_cc, all_ones_cc);
+    Float u1_tile_snap  = solve_aero_u1_h(kap_tile_f, cfg.h_aero_conv, t_rec_hot, t_back_hot, -50.0);
     Float taero_hot_f   = build_t_aero_full(u1_tile_snap, t_rec_hot, t_back_hot);
     dr::eval(taero_hot_f);
+    detail::CoreBondParams<B> snap_cb_def = active_bond.view(&snap_lo_tc_cc, &snap_lo_tc_cc);
 
     auto run_eval_detached = [&](const IncidentCase &c,
                                  const Float &rho_eval,
@@ -3477,10 +3671,13 @@ template <ex::FieldBackend B>
                                  const Float *coat_override = nullptr,
                                  const Float *surf_eps = nullptr,
                                  const Float *surf_sig = nullptr,
-                                 const PlasmaSheathFields *plasma = nullptr) -> std::pair<double, double> {
+                                 const PlasmaSheathFields *plasma = nullptr,
+                                 const detail::CoreBondParams<B> *cb_override = nullptr,
+                                 std::vector<std::array<double, kNumProbes>> *scat_probes_out = nullptr) -> std::pair<double, double> {
         dr::suspend_grad<Float> no_grad;
         const Float &active_coat = (coat_override != nullptr) ? (*coat_override) : coat_win_cc;
         const bool p_on          = (plasma != nullptr && plasma->active);
+        const detail::CoreBondParams<B> *cb_ptr = (cb_override != nullptr) ? cb_override : &snap_cb_def;
         const auto &ids_c = c.is_te ? te_ids : tm_ids;
         const auto &rx_id = c.is_te ? rx_idx_te : rx_idx_tm;
         const Scalar rx_n = c.is_te ? rx_norm_te : rx_norm_tm;
@@ -3490,6 +3687,8 @@ template <ex::FieldBackend B>
         Float sq_acc             = B::zeros(n_cells);
         double refl_acc          = 0.0;
         double peak_e_val        = 0.0;
+        if (scat_probes_out != nullptr)
+            scat_probes_out->resize(cfg.steps);
 
         if (rec_ptr != nullptr)
             rec_ptr->record_step(0, 0.0, y);
@@ -3502,33 +3701,39 @@ template <ex::FieldBackend B>
             dr::eval(r_step);
             refl_acc += static_cast<double>(r_step[0]);
 
-            if (s11_os != nullptr) {
+            if (s11_os != nullptr || scat_probes_out != nullptr) {
                 Float pr_val = dr::gather<Float>(f0, probe_idx);
                 dr::eval(pr_val);
                 auto pr_h = B::to_host(pr_val);
-                (*s11_os) << c.name << "," << s << "," << t_now;
-                for (size_t p = 0; p < kNumProbes; ++p)
-                    (*s11_os) << "," << (static_cast<double>(pr_h[p]) - amp_scale * c.free_probes[s][p]);
-                for (size_t p = 0; p < kNumProbes; ++p)
-                    (*s11_os) << "," << (amp_scale * c.pec_scat_probes[s][p]);
-                (*s11_os) << "\n";
+                if (scat_probes_out != nullptr) {
+                    for (size_t p = 0; p < kNumProbes; ++p)
+                        (*scat_probes_out)[s][p] = static_cast<double>(pr_h[p]) - amp_scale * c.free_probes[s][p];
+                }
+                if (s11_os != nullptr) {
+                    (*s11_os) << c.name << "," << s << "," << t_now;
+                    for (size_t p = 0; p < kNumProbes; ++p)
+                        (*s11_os) << "," << (static_cast<double>(pr_h[p]) - amp_scale * c.free_probes[s][p]);
+                    for (size_t p = 0; p < kNumProbes; ++p)
+                        (*s11_os) << "," << (amp_scale * c.pec_scat_probes[s][p]);
+                    (*s11_os) << "\n";
+                }
             }
 
             Scalar t_cur = static_cast<Scalar>(t_now);
             Float src    = detail::eval_oblique_source<B>(c.beam, t_cur + Scalar(0.5) * dt_s,
-                                                          cfg.broadband_pulse, amp_scale);
+                                                          cfg.broadband_pulse, amp_scale, f0_run);
             y = c.is_te
                     ? detail::step_coupled_te_magnetic_thermal<B>(
                           y, dt_s, stag, pml_cc, pml_fx, pml_fy, rho_eval, active_coat,
                           eps_eval, sige_eval, mu_eval, sigm_eval, kap_eval, taero_eval, src, te_ids, mat,
                           &non_pec_fx, &non_pec_fy, &non_pec_cc, surf_eps, surf_sig,
                           p_on ? &plasma->wp2_fy : nullptr, p_on ? &plasma->nu_fy : nullptr,
-                          p_on ? &plasma->wp2_fx : nullptr, p_on ? &plasma->nu_fx : nullptr)
+                          p_on ? &plasma->wp2_fx : nullptr, p_on ? &plasma->nu_fx : nullptr, cb_ptr)
                     : detail::step_coupled_tm_magnetic_thermal<B>(
                           y, dt_s, stag, pml_fx, pml_fy, pml_v, rho_eval, active_coat,
                           eps_eval, sige_eval, mu_eval, sigm_eval, kap_eval, taero_eval, src, tm_ids, mat,
                           &non_pec_v, &non_pec_cc, surf_eps, surf_sig,
-                          p_on ? &plasma->wp2_v : nullptr, p_on ? &plasma->nu_v : nullptr);
+                          p_on ? &plasma->wp2_v : nullptr, p_on ? &plasma->nu_v : nullptr, cb_ptr);
             y.eval();
             if (out_peak_e != nullptr) {
                 Float em = dr::max(dr::abs(y.field(ids_c.f0)) * coat_win_cc);
@@ -3594,6 +3799,7 @@ template <ex::FieldBackend B>
     Float ez_rms_tm0 = B::zeros(n_cells);
     Float ez_rms_tm45 = B::zeros(n_cells);
 
+    std::vector<std::array<double, kNumProbes>> opt_tm0_probes;
     std::array<double, 5> snap_abs_nom {}, snap_tpk_nom {};
     for (size_t ci = 0; ci < cases.size(); ++ci) {
         auto [ab, tp] = run_eval_detached(
@@ -3601,12 +3807,41 @@ template <ex::FieldBackend B>
             (ci == 0) ? &recorder : nullptr,
             &s11_csv,
             (ci == 0) ? &y_final_tm0 : nullptr,
-            (ci == 0) ? &ez_rms_tm0 : ((ci == 2) ? &ez_rms_tm45 : nullptr));
+            (ci == 0) ? &ez_rms_tm0 : ((ci == 2) ? &ez_rms_tm45 : nullptr),
+            1.0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+            (ci == 0) ? &opt_tm0_probes : nullptr);
         snap_abs_nom[ci] = ab;
         snap_tpk_nom[ci] = tp;
     }
     s11_csv.close();
     (void) recorder.finish();
+
+    // Export run metadata CSV (`study3_meta.csv`) for metadata-driven plotting & cross-track tracking
+    {
+        std::ofstream mcsv(study_dir / "study3_meta.csv", std::ios::trunc);
+        EXIGENCE_CHECK(mcsv.is_open(), "Failed to open study3_meta.csv");
+        mcsv << "key,value\n"
+             << "version_tag," << (cfg.version_tag.empty() ? cfg.profile_id : cfg.version_tag) << "\n"
+             << "profile_id," << cfg.profile_id << "\n"
+             << "carrier_f0," << f0_run << "\n"
+             << "nx," << nx << "\n"
+             << "ny," << ny << "\n"
+             << "coat_min_x," << coat_min_x << "\n"
+             << "coat_max_x," << coat_max_x << "\n"
+             << "d_lam0," << ((coat_max_x - coat_min_x) * f0_run) << "\n"
+             << "core_name," << core.name << "\n"
+             << "core_eps_r," << core.eps_r << "\n"
+             << "substrate," << active_sub.name << "\n"
+             << "adhesive," << active_adh.id << "\n"
+             << "adhesive_label," << active_adh.label << "\n"
+             << "mass_limit," << cfg.mass_limit << "\n"
+             << "t_rec_hot," << t_rec_hot << "\n"
+             << "t_back_hot," << t_back_hot << "\n"
+             << "ref_freq_ghz," << cfg.ref_freq_ghz << "\n"
+             << "rad_emissivity," << cfg.rad_emissivity << "\n";
+        for (size_t k = 0; k < kNumMats; ++k)
+            mcsv << "mat_" << k << "," << catalog[k].name << "\n";
+    }
 
     // Total physical temperature field at hot Mach 2.5 TM 0 deg (deg C)
     Float t_phys_final = (taero_hot_f + y_final_tm0.field(tm_ids.temp)) * coat_win_cc;
@@ -3636,8 +3871,10 @@ template <ex::FieldBackend B>
         std::ofstream lcsv(study_dir / "study3_layers.csv", std::ios::trunc);
         EXIGENCE_CHECK(lcsv.is_open(), "Failed to open study3_layers.csv");
         lcsv << "layer,x_min,x_max,material,eps_r,sigma,mu_r,sigma_m,kappa,mass_index,cost_index,"
-             << "t_max_c,t_curie_c,cte_ppm,fill_frac,peak_temp_c,p_si3n4,p_quartz,p_sicf,p_sic,p_al2o3sic,p_ferrite\n"
-             << std::setprecision(8);
+             << "t_max_c,t_curie_c,cte_ppm,fill_frac,peak_temp_c";
+        for (size_t k = 0; k < kNumMats; ++k)
+            lcsv << ",p_" << catalog[k].name;
+        lcsv << "\n" << std::setprecision(8);
         for (size_t l = 0; l < n_layers; ++l) {
             const auto &m = catalog[layer_winner[l]];
             double ffrac  = (layer_cnt[l] > 0) ? (layer_fill_sum[l] / static_cast<double>(layer_cnt[l])) : 0.0;
@@ -3737,24 +3974,30 @@ template <ex::FieldBackend B>
                                      const Float &e_cc, const Float &s_cc,
                                      const Float &m_cc, const Float &sm_cc,
                                      const Float &k_cc, const Float &u1_t) {
-            std::vector<Scalar> tm_vec(n_layers);
+            std::vector<Scalar> tm_vec(n_layers), ltc_vec(n_layers, Scalar(0));
             bool has_ferro = false;
             for (size_t l = 0; l < n_layers; ++l) {
                 tm_vec[l] = tmax_cat[lw[l]];
-                if (catalog[lw[l]].mu_r > 1.01)
-                    has_ferro = true;
+                if (catalog[lw[l]].t_curie_c < 300.0) {
+                    ltc_vec[l] = Scalar(1);
+                    has_ferro  = true;
+                }
             }
-            Float tmax_cc_d = dr::gather<Float>(B::from_host(tm_vec), cell_layer_idx);
-            dr::eval(tmax_cc_d);
+            Float tmax_cc_d = dr::gather<Float>(B::from_host(tm_vec),  cell_layer_idx);
+            Float ltc_cc_d  = dr::gather<Float>(B::from_host(ltc_vec), cell_layer_idx);
+            dr::eval(tmax_cc_d, ltc_cc_d);
+            auto cb_d       = active_bond.view(&ltc_cc_d, &ltc_cc_d);
 
             for (const auto &[tr, tb] : sweep_pts) {
                 Float ta_f = build_t_aero_full(u1_t, tr, tb);
                 dr::eval(ta_f);
                 ex::SimulationState<B> yf0 = y0_tm.detach();
                 auto [a0, tp0] = run_eval_detached(
-                    cases[0], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, &yf0, nullptr);
+                    cases[0], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, &yf0, nullptr,
+                    1.0, nullptr, nullptr, nullptr, nullptr, nullptr, &cb_d);
                 auto [a45, tp45] = run_eval_detached(
-                    cases[2], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, nullptr, nullptr);
+                    cases[2], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, nullptr, nullptr,
+                    1.0, nullptr, nullptr, nullptr, nullptr, nullptr, &cb_d);
                 Float t_tot_s = (ta_f + yf0.field(tm_ids.temp)) * coat_win_cc;
                 Float v_s     = dr::max(rn_f * dr::maximum(Float(Scalar(0)), t_tot_s - tmax_cc_d));
                 double f_min  = 1.0;
@@ -3791,20 +4034,26 @@ template <ex::FieldBackend B>
                             const Float &m_cc, const Float &sm_cc,
                             const Float &k_cc, const Float &u1_t,
                             double tr_amp, double tb_amp) {
-            std::vector<Scalar> tm_vec(n_layers);
-            for (size_t l = 0; l < n_layers; ++l)
-                tm_vec[l] = tmax_cat[lw[l]];
-            Float tmax_cc_d = dr::gather<Float>(B::from_host(tm_vec), cell_layer_idx);
+            std::vector<Scalar> tm_vec(n_layers), ltc_vec(n_layers, Scalar(0));
+            for (size_t l = 0; l < n_layers; ++l) {
+                tm_vec[l]  = tmax_cat[lw[l]];
+                ltc_vec[l] = (catalog[lw[l]].t_curie_c < 300.0) ? Scalar(1) : Scalar(0);
+            }
+            Float tmax_cc_d = dr::gather<Float>(B::from_host(tm_vec),  cell_layer_idx);
+            Float ltc_cc_d  = dr::gather<Float>(B::from_host(ltc_vec), cell_layer_idx);
             Float ta_f      = build_t_aero_full(u1_t, tr_amp, tb_amp);
-            dr::eval(tmax_cc_d, ta_f);
+            dr::eval(tmax_cc_d, ltc_cc_d, ta_f);
+            auto cb_d       = active_bond.view(&ltc_cc_d, &ltc_cc_d);
 
             for (double as : { 0.5, 1.0, 2.0, 3.0 }) {
                 ex::SimulationState<B> yf0 = y0_tm.detach();
                 double pk_e = 0.0;
                 auto [a0, tp0] = run_eval_detached(
-                    cases[0], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, &yf0, nullptr, as, &pk_e);
+                    cases[0], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, &yf0, nullptr, as, &pk_e,
+                    nullptr, nullptr, nullptr, nullptr, &cb_d);
                 auto [a45, tp45] = run_eval_detached(
-                    cases[2], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, nullptr, nullptr, as);
+                    cases[2], rn_f, e_cc, s_cc, m_cc, sm_cc, k_cc, ta_f, nullptr, nullptr, nullptr, nullptr, as, nullptr,
+                    nullptr, nullptr, nullptr, nullptr, &cb_d);
                 Float dt_em_pk = dr::max(yf0.field(tm_ids.temp) * coat_win_cc);
                 Float t_tot_s  = (ta_f + yf0.field(tm_ids.temp)) * coat_win_cc;
                 Float v_s      = dr::max(rn_f * dr::maximum(Float(Scalar(0)), t_tot_s - tmax_cc_d));
@@ -3899,7 +4148,7 @@ template <ex::FieldBackend B>
                     cfg.h_aero_conv * std::sqrt(isa.rho_rel / std::max(1e-9, rho_ref_25km)) *
                         std::pow(fp.mach / 3.5, 1.2),
                     0.003, 0.060);
-                Float u1_alt    = solve_aero_u1_h(kap_tile_f, h_alt);
+                Float u1_alt    = solve_aero_u1_h(kap_tile_f, h_alt, t_rec_c, fp.t_back_c, isa.t_atm_c);
                 Float ta_alt    = build_t_aero_full(u1_alt, t_rec_c, fp.t_back_c);
                 dr::eval(ta_alt);
                 auto ps         = build_plasma_sheath(fp.fp_f0, fp.nu_w0);
@@ -3948,26 +4197,8 @@ template <ex::FieldBackend B>
         }
 
         // 10. Right-End PEC Backplate Metal Adhesion & Thermo-Elastic CTE Compatibility Audit
-        //     Compares converged back-layer ceramic vs SiC_CMC baseline across 4 real aerospace PEC substrates
-        //     using textbook linear CTE, Volkersen 1D shear-lag bondline stress, and substrate thermal ceilings.
         {
-            struct PecSubstrate {
-                const char *name;
-                double cte_ppm;         ///< Linear CTE (ppm/K, handbook)
-                double e_sub_gpa;       ///< Substrate Young's modulus (GPa)
-                double tmax_c;          ///< Max continuous structural service temperature (deg C)
-                double density_gcc;     ///< Density (g/cm^3)
-                double e_bond_eff_gpa;  ///< Effective bond interlayer modulus (GPa: silicone 2.5 vs ceramic braze 25-30)
-                double tau_allow_mpa;   ///< Allowable bondline shear strength (MPa)
-                double t_bond_max_c;    ///< Adhesive / braze temperature ceiling (deg C)
-                const char *bond_method;
-            };
-            const std::array<PecSubstrate, 4> metals {{
-                { "Al_7075_T6",      23.6,  71.7,  150.0, 2.81,  2.5, 22.0,  180.0, "Silicone/epoxy compliant RAM adhesive" },
-                { "Ti_6Al_4V",        8.6, 114.0,  425.0, 4.43, 25.0, 45.0,  500.0, "Active Ti-ceramic braze / compliant foil" },
-                { "Inconel_718",     13.0, 200.0,  650.0, 8.19, 28.0, 55.0,  700.0, "Ni-superalloy active braze + strain pad" },
-                { "Metallized_CSiC",  3.0, 180.0, 1200.0, 2.10, 30.0, 50.0, 1100.0, "Co-sintered C/SiC + metallic PEC mesh" },
-            }};
+            const auto &metals = substrate_catalog();
             struct ThermalRegime {
                 const char *name;
                 double t_back_c;
@@ -3986,10 +4217,10 @@ template <ex::FieldBackend B>
                     << std::setprecision(6);
 
             const auto &opt_back = catalog[layer_winner[n_layers - 1]];
-            const auto &sic_back = catalog[3]; // SiC_CMC v8 baseline (CTE = 4.2 ppm/K)
+            const auto &ref_back = ceramic_hightemp_catalog()[3]; // SiC_CMC ceramic baseline (CTE = 4.2 ppm/K)
             const std::array<std::pair<const char *, const MaterialCatalogEntry *>, 2> designs {{
                 { "optimized_v9",     &opt_back },
-                { "sic_cmc_baseline", &sic_back },
+                { "sic_cmc_baseline", &ref_back },
             }};
             constexpr double kNuBond = 0.30;
             constexpr double kEtaLag = 3.0; // Volkersen tile-edge shear-lag factor sqrt(t_coat / t_bond)
@@ -4023,6 +4254,351 @@ template <ex::FieldBackend B>
                 }
             }
             pec_csv.close();
+        }
+
+        // 11. In-Solver 4-Baseline Benchmark Suite & Exact Rozanov Causality Thickness-Bandwidth Efficiency
+        //     Compares identical-thickness, identical-grid configurations:
+        //       (1) optimized periodic stack, (2) flat planar ply-averaged cascade,
+        //       (3) best homogeneous Dallenbach slab, (4) classical 3-sheet graded Jaumann absorber.
+        if (cfg.run_benchmarks) {
+            const double d_lam0        = (coat_max_x - coat_min_x) * f0_run;
+            const double lam0_mm       = 299.792458 / std::max(0.1, cfg.ref_freq_ghz);
+            const double d_mm_ref      = d_lam0 * lam0_mm;
+            summary.d_lam0             = d_lam0;
+            summary.d_mm_ref           = d_mm_ref;
+            summary.areal_mass_kgm2    = summary.final_areal_mass * d_mm_ref;
+
+            constexpr size_t kNumFreqBins = 65;
+            std::array<double, kNumFreqBins> fn_bins {};
+            for (size_t fi = 0; fi < kNumFreqBins; ++fi)
+                fn_bins[fi] = 0.46 + (1.54 - 0.46) * static_cast<double>(fi) / static_cast<double>(kNumFreqBins - 1);
+
+            // Precompute bare-PEC probe DFT power across the 65 normalized frequency bins
+            std::array<double, kNumFreqBins> p_pec_bins {};
+            double p_pec_max = 1e-30;
+            for (size_t fi = 0; fi < kNumFreqBins; ++fi) {
+                const double w = 2.0 * std::numbers::pi * (fn_bins[fi] * f0_run);
+                double psum    = 0.0;
+                for (size_t p = 0; p < kNumProbes; ++p) {
+                    double re = 0.0, im = 0.0;
+                    for (size_t s = 0; s < cfg.steps; ++s) {
+                        const double ang = w * (static_cast<double>(s) * dt_d);
+                        const double v   = cases[0].pec_scat_probes[s][p];
+                        re += v * std::cos(ang);
+                        im -= v * std::sin(ang);
+                    }
+                    psum += re * re + im * im;
+                }
+                p_pec_bins[fi] = std::max(1e-30, psum);
+                p_pec_max      = std::max(p_pec_max, p_pec_bins[fi]);
+            }
+
+            struct SpectralStats {
+                double s11_min_db      = 0.0;
+                double s11_mean_db     = 0.0;
+                double pct_band_10db   = 0.0;
+                double fbw_10db_pct    = 0.0;
+                double d_rozanov_lam0  = 0.0;
+                double rozanov_eff_pct = 0.0;
+                std::array<double, kNumFreqBins> s11_db {};
+            };
+
+            auto compute_spectral_stats = [&](const std::vector<std::array<double, kNumProbes>> &scat_pr,
+                                              double mu_s_eff) -> SpectralStats {
+                SpectralStats st;
+                st.s11_min_db = 10.0;
+                double sum_db = 0.0;
+                size_t cnt_b  = 0;
+                size_t cnt_10 = 0;
+                std::array<double, kNumFreqBins> abs_ln_r {};
+                std::array<bool, kNumFreqBins> active_b {};
+
+                for (size_t fi = 0; fi < kNumFreqBins; ++fi) {
+                    const double w = 2.0 * std::numbers::pi * (fn_bins[fi] * f0_run);
+                    double psum    = 0.0;
+                    for (size_t p = 0; p < kNumProbes; ++p) {
+                        double re = 0.0, im = 0.0;
+                        for (size_t s = 0; s < cfg.steps; ++s) {
+                            const double ang = w * (static_cast<double>(s) * dt_d);
+                            const double v   = scat_pr[s][p];
+                            re += v * std::cos(ang);
+                            im -= v * std::sin(ang);
+                        }
+                        psum += re * re + im * im;
+                    }
+                    const double ratio = std::clamp(psum / p_pec_bins[fi], 1e-6, 10.0);
+                    const double db    = 10.0 * std::log10(ratio);
+                    st.s11_db[fi]      = db;
+                    const double r_amp = std::clamp(std::sqrt(ratio), 1e-3, 1.0);
+                    abs_ln_r[fi]       = std::abs(std::log(r_amp));
+                    active_b[fi]       = (p_pec_bins[fi] >= 0.02 * p_pec_max);
+                    if (fn_bins[fi] >= 0.50 && fn_bins[fi] <= 1.50) {
+                        st.s11_min_db = std::min(st.s11_min_db, db);
+                        sum_db += db;
+                        ++cnt_b;
+                        if (db <= -10.0)
+                            ++cnt_10;
+                    }
+                }
+                st.s11_mean_db   = sum_db / static_cast<double>(std::max<size_t>(1, cnt_b));
+                st.pct_band_10db = 100.0 * static_cast<double>(cnt_10) / static_cast<double>(std::max<size_t>(1, cnt_b));
+
+                // Widest contiguous -10 dB fractional bandwidth FBW = 2(f_hi - f_lo)/(f_hi + f_lo)
+                double best_fbw = 0.0;
+                size_t i = 0;
+                while (i < kNumFreqBins) {
+                    if (active_b[i] && st.s11_db[i] <= -10.0) {
+                        size_t j = i;
+                        while (j + 1 < kNumFreqBins && active_b[j + 1] && st.s11_db[j + 1] <= -10.0)
+                            ++j;
+                        const double flo = fn_bins[i];
+                        const double fhi = fn_bins[j];
+                        best_fbw = std::max(best_fbw, 200.0 * (fhi - flo) / std::max(1e-6, fhi + flo));
+                        i = j + 1;
+                    } else {
+                        ++i;
+                    }
+                }
+                st.fbw_10db_pct = best_fbw;
+
+                // Exact Rozanov integral: d_Rozanov / lam0 = (1 / (2 pi^2 mu_s_eff)) * int |ln|R(lam)|| d(lam/lam0)
+                double integ = 0.0;
+                for (size_t fi = 0; fi + 1 < kNumFreqBins; ++fi) {
+                    if (active_b[fi] && active_b[fi + 1]) {
+                        const double d_lam = (1.0 / fn_bins[fi]) - (1.0 / fn_bins[fi + 1]);
+                        integ += 0.5 * (abs_ln_r[fi] + abs_ln_r[fi + 1]) * d_lam;
+                    }
+                }
+                st.d_rozanov_lam0  = integ / (2.0 * std::numbers::pi * std::numbers::pi * std::max(1.0, mu_s_eff));
+                st.rozanov_eff_pct = 100.0 * st.d_rozanov_lam0 / std::max(1e-6, d_lam0);
+                return st;
+            };
+
+            auto compute_mu_eff = [&](const Float &rho_b, const Float &mu_s_b, const detail::CoreBondParams<B> &cbp) -> double {
+                const Scalar q_e = static_cast<Scalar>(mat.ramp_q_eps);
+                Float w_e        = rho_b / (Scalar(1) + q_e * (Scalar(1) - rho_b));
+                Float mu_loc     = Scalar(1) + w_e * (mu_s_b - Scalar(1));
+                if (cbp.bond_em_frac != nullptr)
+                    mu_loc = mu_loc * (Scalar(1) - (*cbp.bond_em_frac)) + (*cbp.bond_em_frac);
+                Float m_avg = dr::sum(mu_loc * coat_win_cc) * inv_full_coat_cells;
+                dr::eval(m_avg);
+                return std::max(1.0, static_cast<double>(m_avg[0]));
+            };
+
+            std::ofstream bcsv(study_dir / "study3_benchmark.csv", std::ios::trunc);
+            EXIGENCE_CHECK(bcsv.is_open(), "Failed to open study3_benchmark.csv");
+            bcsv << "method,detail,d_lam0,d_mm_ref,areal_density_gcc,areal_mass_kgm2,"
+                 << "abs_tm0,abs_tm30,abs_tm45,abs_te0,abs_te45,"
+                 << "s11_min_db,s11_mean_db,pct_band_10db,fbw_10db_pct,"
+                 << "mu_s_eff,d_rozanov_lam0,rozanov_eff_pct\n"
+                 << std::setprecision(6);
+
+            std::ofstream bs11_csv(study_dir / "study3_benchmark_s11.csv", std::ios::trunc);
+            EXIGENCE_CHECK(bs11_csv.is_open(), "Failed to open study3_benchmark_s11.csv");
+            bs11_csv << "method,f_norm,s11_db\n" << std::setprecision(6);
+
+            auto record_bench = [&](const std::string &mname, const std::string &det,
+                                    double adens_gcc, double mu_eff,
+                                    const std::array<double, 5> &ab5,
+                                    const std::vector<std::array<double, kNumProbes>> &pr0) {
+                auto st = compute_spectral_stats(pr0, mu_eff);
+                bcsv << mname << "," << det << "," << d_lam0 << "," << d_mm_ref << ","
+                     << adens_gcc << "," << (adens_gcc * d_mm_ref) << ","
+                     << ab5[0] << "," << ab5[1] << "," << ab5[2] << "," << ab5[3] << "," << ab5[4] << ","
+                     << st.s11_min_db << "," << st.s11_mean_db << "," << st.pct_band_10db << ","
+                     << st.fbw_10db_pct << "," << mu_eff << "," << st.d_rozanov_lam0 << ","
+                     << st.rozanov_eff_pct << "\n";
+                for (size_t fi = 0; fi < kNumFreqBins; ++fi)
+                    bs11_csv << mname << "," << fn_bins[fi] << "," << st.s11_db[fi] << "\n";
+                if (mname == "optimized") {
+                    summary.rozanov_eff_pct = st.rozanov_eff_pct;
+                    summary.fbw_10db_pct    = st.pct_band_10db;
+                }
+            };
+
+            // Baseline 1: Converged optimized periodic multi-material design
+            const double mu_opt = compute_mu_eff(rn_f, mu_snap_cc, snap_cb_def);
+            record_bench("optimized", cfg.profile_id + "_periodic", summary.final_areal_mass,
+                         mu_opt, snap_abs_nom, opt_tm0_probes);
+
+            // Baseline 2: Flat planar cascade (exact same per-layer materials & fill fractions, zero 2D patterning)
+            {
+                auto rn_h  = B::to_host(rn_f);
+                auto cx_h  = B::to_host(cx);
+                auto lid_h = B::to_host(Float(cell_layer_idx));
+                std::vector<double> lsum(n_layers, 0.0);
+                std::vector<size_t> lcnt(n_layers, 0);
+                for (size_t i = 0; i < n_cells; ++i) {
+                    double xv = static_cast<double>(cx_h[i]);
+                    if (xv >= coat_min_x && xv < coat_max_x) {
+                        size_t l = std::min(n_layers - 1, static_cast<size_t>(std::llround(static_cast<double>(lid_h[i]))));
+                        lsum[l] += static_cast<double>(rn_h[i]);
+                        lcnt[l] += 1;
+                    }
+                }
+                std::vector<Scalar> flat_h(n_cells, Scalar(0));
+                for (size_t i = 0; i < n_cells; ++i) {
+                    double xv = static_cast<double>(cx_h[i]);
+                    if (xv >= coat_min_x && xv < coat_max_x) {
+                        size_t l  = std::min(n_layers - 1, static_cast<size_t>(std::llround(static_cast<double>(lid_h[i]))));
+                        flat_h[i] = static_cast<Scalar>(lcnt[l] > 0 ? lsum[l] / static_cast<double>(lcnt[l]) : 0.0);
+                    }
+                }
+                Float rho_flat = B::from_host(flat_h);
+                dr::eval(rho_flat);
+                std::array<double, 5> ab_flat {};
+                std::vector<std::array<double, kNumProbes>> pr_flat;
+                for (size_t ci = 0; ci < cases.size(); ++ci) {
+                    auto [ab, tp] = run_eval_detached(
+                        cases[ci], rho_flat, eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc,
+                        taero_hot_f, nullptr, nullptr, nullptr, nullptr, 1.0, nullptr, nullptr, nullptr,
+                        nullptr, nullptr, &snap_cb_def, (ci == 0) ? &pr_flat : nullptr);
+                    ab_flat[ci] = ab;
+                }
+                record_bench("flat_planar_cascade", "same_plies_no_2d_pattern", summary.final_areal_mass,
+                             compute_mu_eff(rho_flat, mu_snap_cc, snap_cb_def), ab_flat, pr_flat);
+            }
+
+            // Baseline 3: Best single-material homogeneous Dallenbach slab across active catalog
+            {
+                size_t best_k   = 0;
+                double best_tm0 = -1e9;
+                for (size_t k = 0; k < kNumMats; ++k) {
+                    Float ek  = B::full(eps_cat[k],  n_cells);
+                    Float sk  = B::full(sige_cat[k], n_cells);
+                    Float mk  = B::full(mu_cat[k],   n_cells);
+                    Float smk = B::full(sigm_cat[k], n_cells);
+                    Float kk  = B::full(kap_cat[k],  n_cells);
+                    Float ltc = B::full((catalog[k].t_curie_c < 300.0) ? Scalar(1) : Scalar(0), n_cells);
+                    dr::eval(ek, sk, mk, smk, kk, ltc);
+                    auto cb_k = active_bond.view(&ltc, &ltc);
+                    auto [ab, tp] = run_eval_detached(
+                        cases[0], coat_win_cc, ek, sk, mk, smk, kk, taero_hot_f,
+                        nullptr, nullptr, nullptr, nullptr, 1.0, nullptr, nullptr, nullptr,
+                        nullptr, nullptr, &cb_k);
+                    if (ab > best_tm0) {
+                        best_tm0 = ab;
+                        best_k   = k;
+                    }
+                }
+                Float ek  = B::full(eps_cat[best_k],  n_cells);
+                Float sk  = B::full(sige_cat[best_k], n_cells);
+                Float mk  = B::full(mu_cat[best_k],   n_cells);
+                Float smk = B::full(sigm_cat[best_k], n_cells);
+                Float kk  = B::full(kap_cat[best_k],  n_cells);
+                Float ltc = B::full((catalog[best_k].t_curie_c < 300.0) ? Scalar(1) : Scalar(0), n_cells);
+                dr::eval(ek, sk, mk, smk, kk, ltc);
+                auto cb_k = active_bond.view(&ltc, &ltc);
+                std::array<double, 5> ab_dal {};
+                std::vector<std::array<double, kNumProbes>> pr_dal;
+                for (size_t ci = 0; ci < cases.size(); ++ci) {
+                    auto [ab, tp] = run_eval_detached(
+                        cases[ci], coat_win_cc, ek, sk, mk, smk, kk, taero_hot_f,
+                        nullptr, nullptr, nullptr, nullptr, 1.0, nullptr, nullptr, nullptr,
+                        nullptr, nullptr, &cb_k, (ci == 0) ? &pr_dal : nullptr);
+                    ab_dal[ci] = ab;
+                }
+                record_bench("dallenbach_uniform", catalog[best_k].name, catalog[best_k].mass_index,
+                             compute_mu_eff(coat_win_cc, mk, cb_k), ab_dal, pr_dal);
+            }
+
+            // Baseline 4: Classical 3-sheet graded resistive Jaumann absorber over lossless core spacer
+            {
+                auto cxh = B::to_host(cx);
+                const double d_tot = coat_max_x - coat_min_x;
+                const std::array<double, 3> sx_pos { coat_min_x + 0.5 * dx,
+                                                     coat_min_x + d_tot / 3.0,
+                                                     coat_min_x + 2.0 * d_tot / 3.0 };
+                const std::array<double, 3> s_vals { 4.5, 11.0, 24.0 };
+                std::vector<Scalar> jr_h(n_cells, Scalar(0));
+                std::vector<Scalar> js_h(n_cells, Scalar(0));
+                for (size_t i = 0; i < n_cells; ++i) {
+                    double xv = static_cast<double>(cxh[i]);
+                    for (size_t sh = 0; sh < 3; ++sh) {
+                        if (std::abs(xv - sx_pos[sh]) <= 0.55 * dx) {
+                            jr_h[i] = Scalar(1);
+                            js_h[i] = static_cast<Scalar>(s_vals[sh]);
+                        }
+                    }
+                }
+                Float j_rho = B::from_host(jr_h);
+                Float j_sig = B::from_host(js_h);
+                Float j_eps = B::full(static_cast<Scalar>(core.eps_r), n_cells);
+                Float j_mu  = B::ones(n_cells);
+                Float j_sm  = B::zeros(n_cells);
+                Float j_kap = B::full(static_cast<Scalar>(core.kappa), n_cells);
+                dr::eval(j_rho, j_sig, j_eps, j_mu, j_sm, j_kap);
+                auto cb_j = active_bond.view();
+                std::array<double, 5> ab_jau {};
+                std::vector<std::array<double, kNumProbes>> pr_jau;
+                for (size_t ci = 0; ci < cases.size(); ++ci) {
+                    auto [ab, tp] = run_eval_detached(
+                        cases[ci], j_rho, j_eps, j_sig, j_mu, j_sm, j_kap, taero_hot_f,
+                        nullptr, nullptr, nullptr, nullptr, 1.0, nullptr, nullptr, nullptr,
+                        nullptr, nullptr, &cb_j, (ci == 0) ? &pr_jau : nullptr);
+                    ab_jau[ci] = ab;
+                }
+                record_bench("jaumann_3sheet", "3_resistive_sheets_core_spacer", core.mass_index + 0.15,
+                             1.0, ab_jau, pr_jau);
+            }
+            bcsv.close();
+            bs11_csv.close();
+        }
+
+        // 12. Explicit 6-Adhesive / Joining Interlayer Audit on Active Regime Substrate (EM + Thermal + Shear)
+        {
+            std::ofstream acsv(study_dir / "study3_bondline_audit.csv", std::ios::trunc);
+            EXIGENCE_CHECK(acsv.is_open(), "Failed to open study3_bondline_audit.csv");
+            acsv << "adhesive_id,label,substrate,is_conductive,thick_lam0,eps_r,kappa,"
+                 << "abs_tm0,abs_tm45,t_bond_peak_c,t_max_bond_c,thermal_margin_c,"
+                 << "shear_stress_mpa,tau_allow_mpa,safety_factor,moisture,status\n"
+                 << std::setprecision(6);
+
+            const auto &opt_back = catalog[layer_winner[n_layers - 1]];
+            const double dt_cyc  = std::max(15.0, t_back_hot - 20.0);
+            const double d_cte   = std::abs(opt_back.cte_ppm - active_sub.cte_ppm);
+            constexpr double kNu = 0.30;
+            constexpr double kLag = 3.0;
+
+            for (const auto &adh : adhesive_catalog()) {
+                BondlineState bs   = build_bondline_state(adh);
+                Float kap_t_b      = make_kap_tile_bond(rn_tile_f, snap_kap_l, bs);
+                dr::eval(kap_t_b);
+                Float u1_b         = solve_aero_u1_h(kap_t_b, cfg.h_aero_conv, t_rec_hot, t_back_hot, -50.0);
+                Float ta_b         = build_t_aero_full(u1_b, t_rec_hot, t_back_hot);
+                dr::eval(ta_b);
+                auto cb_b          = bs.view(&snap_lo_tc_cc, &snap_lo_tc_cc);
+                ex::SimulationState<B> yf_b = y0_tm.detach();
+                auto [a0_b, tp0_b] = run_eval_detached(
+                    cases[0], rn_f, eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc, ta_b,
+                    nullptr, nullptr, &yf_b, nullptr, 1.0, nullptr, nullptr, nullptr, nullptr, nullptr, &cb_b);
+                auto [a45_b, tp45_b] = run_eval_detached(
+                    cases[2], rn_f, eps_snap_cc, sig_snap_cc, mu_snap_cc, sm_snap_cc, kap_snap_cc, ta_b,
+                    nullptr, nullptr, nullptr, nullptr, 1.0, nullptr, nullptr, nullptr, nullptr, nullptr, &cb_b);
+                Float t_bond_field = (ta_b + yf_b.field(tm_ids.temp)) * bond_col_cc;
+                Float tb_pk_f      = dr::max(t_bond_field);
+                dr::eval(tb_pk_f);
+                const double t_bond_pk = static_cast<double>(tb_pk_f[0]);
+                const double t_margin  = std::min(adh.t_max_c, active_sub.tmax_c) - t_bond_pk;
+                const double g_eff_mpa = (adh.e_gpa * 1000.0) / (2.0 * (1.0 + kNu));
+                const double tau_mpa   = g_eff_mpa * (d_cte * dt_cyc * 1e-6) * kLag;
+                const double sf        = adh.tau_allow_mpa / std::max(1e-6, tau_mpa);
+                const char *status     = "PASS";
+                if (t_margin < 0.0)
+                    status = "THERMAL_FAIL";
+                else if (sf < 1.0)
+                    status = "BOND_FAIL";
+                else if (sf < 1.5)
+                    status = "MARGINAL";
+
+                acsv << adh.id << "," << adh.label << "," << active_sub.name << ","
+                     << (adh.is_conductive ? 1 : 0) << "," << adh.thick_lam0 << ","
+                     << adh.eps_r << "," << adh.kappa << "," << a0_b << "," << a45_b << ","
+                     << t_bond_pk << "," << adh.t_max_c << "," << t_margin << ","
+                     << tau_mpa << "," << adh.tau_allow_mpa << "," << sf << ","
+                     << adh.moisture << "," << status << "\n";
+            }
+            acsv.close();
         }
     }
 
@@ -4099,12 +4675,12 @@ template <ex::FieldBackend B>
             multi_mesh.append(mk);
         }
     }
-    // Void-free Porous_SiO2_Core filler mesh (replaces hollow air pockets!)
+    // Void-free core matrix filler mesh (replaces hollow air pockets)
     Float core_fill = coat_win_cc * (Scalar(1) - rn_f);
     dr::eval(core_fill);
     auto m_core = ex::extract_extruded_plate_2d<B>(
         grid2d, core_fill, 0.5, 0.0, 0.06, plate_fields,
-        "core_Porous_SiO2", { 0.96f, 0.92f, 0.78f });
+        std::string("core_") + core.name, core.rgb);
     if (!m_core.empty()) {
         total_open += m_core.count_open_edges();
         multi_mesh.append(m_core);

@@ -349,6 +349,19 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
     wa_fp = s3 / "study3_weather_ablation_audit.csv"
     atm_fp = s3 / "study3_atmosphere_plasma_audit.csv"
     pec_fp = s3 / "study3_pec_adhesion_audit.csv"
+    meta_fp = s3 / "study3_meta.csv"
+    bench_fp = s3 / "study3_benchmark.csv"
+    bs11_fp = s3 / "study3_benchmark_s11.csv"
+    bond_fp = s3 / "study3_bondline_audit.csv"
+
+    meta = {}
+    if meta_fp.exists():
+        mdf = pd.read_csv(meta_fp)
+        meta = dict(zip(mdf["key"].astype(str), mdf["value"].astype(str)))
+    f0_run = float(meta.get("carrier_f0", CARRIER_F0))
+    nx_run = int(float(meta.get("nx", 96)))
+    ver_tag = meta.get("version_tag", "Study 3")
+    prof_id = meta.get("profile_id", "general")
 
     if conv_fp.exists():
         df = pd.read_csv(conv_fp)
@@ -390,7 +403,12 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.legend(frameon=False, fontsize=8.5)
 
         ax = axes[1, 1]
-        m_cap = 1.68 if (lay_fp.exists() and "p_al2o3sic" in pd.read_csv(lay_fp, nrows=1).columns) else (1.55 if is_degc else 1.25)
+        if "mass_limit" in meta:
+            m_cap = float(meta["mass_limit"])
+        elif lay_fp.exists() and "p_al2o3sic" in pd.read_csv(lay_fp, nrows=1).columns:
+            m_cap = 1.68
+        else:
+            m_cap = 1.55 if is_degc else 1.25
         ax.plot(df["epoch"], df["areal_mass"], label=f"areal mass (cap {m_cap:.2f})")
         ax.axhline(m_cap, color="tab:blue", linestyle=":", alpha=0.5)
         ax.plot(df["epoch"], df["areal_cost"], linestyle="--", label="areal cost index")
@@ -424,7 +442,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         _, _, ez45 = reshape_grid(df, "ez_rms_tm45")
         _, _, temp = reshape_grid(df, "temperature")
 
-        scale = CARRIER_F0
+        scale = f0_run
         xs_w = xs * scale
         ys_w = ys * scale
         y_max = float(ys[-1] + 0.5 * (ys[1] - ys[0]))
@@ -442,13 +460,20 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
             coat_max = float(ldf["x_max"].max())
 
         if has_6mat:
-            # -2=Air, -1=SiO2 Core, 0=Si3N4, 1=Quartz-PI, 2=SiCf-SiO2, 3=SiC-CMC, 4=Al2O3-SiC, 5=NiZn-Fer, 6=PEC
-            mat_cmap = ListedColormap([
-                "#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#eab308", "#ea580c", "#b91c1c", "#581c87", "#cbd5e1"
-            ])
+            core_short = meta.get("core_name", "SiO2 Core").replace("_Core", "").replace("_", " ")
+            if "mat_0" in meta:
+                mat_names = [meta.get(f"mat_{k}", f"M{k}").replace("_", "-") for k in range(6)]
+                if "PTFE" in mat_names[0]:
+                    mat_colors = ["#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#475569", "#eab308", "#a855f7", "#581c87", "#cbd5e1"]
+                else:
+                    mat_colors = ["#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#eab308", "#ea580c", "#b91c1c", "#581c87", "#cbd5e1"]
+                cbar_labels = ["Air", core_short] + mat_names + ["PEC"]
+            else:
+                mat_colors = ["#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#eab308", "#ea580c", "#b91c1c", "#581c87", "#cbd5e1"]
+                cbar_labels = ["Air", "SiO2 Core", "Si3N4", "Quartz-PI", "SiCf-SiO2", "SiC-CMC", "Al2O3-SiC", "NiZn-Fer", "PEC"]
+            mat_cmap = ListedColormap(mat_colors)
             mat_norm = BoundaryNorm([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5], mat_cmap.N)
             cbar_ticks = [-2, -1, 0, 1, 2, 3, 4, 5, 6]
-            cbar_labels = ["Air", "SiO2 Core", "Si3N4", "Quartz-PI", "SiCf-SiO2", "SiC-CMC", "Al2O3-SiC", "NiZn-Fer", "PEC"]
         elif has_5mat:
             # -2=Air, -1=SiO2 Core, 0=Porous_Si3N4, 1=Quartz-PI, 2=SiCf-SiO2, 3=SiC-CMC, 4=NiZn-Fer, 5=PEC
             mat_cmap = ListedColormap(["#f8fafc", "#fef3c7", "#38bdf8", "#93c5fd", "#eab308", "#ea580c", "#581c87", "#cbd5e1"])
@@ -518,7 +543,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         fig.colorbar(im3, ax=axes[3], fraction=0.046, label="T (deg C)" if is_degc else "dT (norm.)")
 
         fig.suptitle(
-            r"Study 3 layer-locked multi-material periodic coating ($\lambda_0 = 0.154 L$; dashed vertical = ply boundaries)",
+            rf"Study 3 layer-locked multi-material periodic coating ($\lambda_0 = {1.0/f0_run:.3f} L$; dashed vertical = ply boundaries)",
             fontsize=10.5,
         )
         fig.savefig(out_dir / "02_study3_layers_fields.png", dpi=180)
@@ -548,13 +573,13 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
                 freqs = np.fft.rfftfreq(n_fft, d=dt)
                 p_scat = np.sum(np.abs(np.fft.rfft(sub[scat_cols].to_numpy(), n=n_fft, axis=0)) ** 2, axis=1)
                 p_pec = np.sum(np.abs(np.fft.rfft(sub[pec_cols].to_numpy(), n=n_fft, axis=0)) ** 2, axis=1)
-                band = (freqs >= 3.0) & (freqs <= 10.5) & (p_pec >= 0.02 * float(np.max(p_pec)))
+                band = (freqs >= 0.45 * f0_run) & (freqs <= 1.62 * f0_run) & (p_pec >= 0.02 * float(np.max(p_pec)))
                 if np.any(band):
                     s11_db = 10.0 * np.log10(np.clip(p_scat[band] / np.maximum(p_pec[band], 1e-30), 1e-6, 10.0))
-                    axes[0].plot(freqs[band] / CARRIER_F0, s11_db, linewidth=1.8, label=labels[cname])
+                    axes[0].plot(freqs[band] / f0_run, s11_db, linewidth=1.8, label=labels[cname])
             axes[0].axhline(-10.0, color="#64748b", linestyle="--", linewidth=1.0, label="-10 dB (90% abs)")
             axes[0].axhline(-20.0, color="#94a3b8", linestyle=":", linewidth=1.0, label="-20 dB (99% abs)")
-            axes[0].set_xlabel(r"normalized frequency $f / f_0$  ($f_0 = 6.5\,c/L$)")
+            axes[0].set_xlabel(rf"normalized frequency $f / f_0$  ($f_0 = {f0_run:.1f}\,c/L$)")
             axes[0].set_ylabel(r"reflection loss $S_{11}$ (dB vs bare PEC)")
             axes[0].set_ylim(-32.0, 2.0)
             axes[0].set_title("Study 3: discrete-material spectral S11")
@@ -591,7 +616,12 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         fig, axes = plt.subplots(1, len(layers), figsize=(3.2 * len(layers), 3.6), constrained_layout=True, sharey=True)
         if len(layers) == 1:
             axes = [axes]
-        if "p_al2o3sic" in hdf.columns:
+        p_cols = [c for c in hdf.columns if c.startswith("p_")]
+        if "p_PTFE_Radome" in hdf.columns or "p_Porous_Si3N4" in hdf.columns:
+            pal = ["#0ea5e9", "#60a5fa", "#475569", "#eab308", "#a855f7", "#581c87"] if "p_PTFE_Radome" in hdf.columns else \
+                  ["#0ea5e9", "#60a5fa", "#eab308", "#ea580c", "#b91c1c", "#6b21a8"]
+            cols = [(c, c[2:], pal[idx % len(pal)]) for idx, c in enumerate(p_cols)]
+        elif "p_al2o3sic" in hdf.columns:
             cols = [
                 ("p_si3n4", "Porous_Si3N4 (3.2ppm)", "#0ea5e9"),
                 ("p_quartz", "Quartz_PI (300C)", "#60a5fa"),
@@ -685,10 +715,10 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.plot(opt["power_scale"], opt["abs_tm0"] * 100.0, marker="o", linewidth=2.0, color="#2563eb", label="optimized (TM 0 deg, hot)")
         ax.plot(opt["power_scale"], opt["abs_tm45"] * 100.0, marker="s", linestyle="--", linewidth=1.8, color="#0ea5e9", label="optimized (TM 45 deg, hot)")
         ax.plot(fer["power_scale"], fer["abs_tm0"] * 100.0, marker="^", linewidth=2.0, color="#7e22ce", label="ferrite near Tc (TM 0 deg)")
-        ax.set_xlabel(r"incident radar power multiplier $(E/E_0)^2$")
+        ax.set_xlabel(r"incident RF power multiplier $(E/E_0)^2$")
         ax.set_ylabel("broadband absorption (%)")
         ax.set_ylim(0.0, 105.0)
-        ax.set_title("High-power radar amplitude sweep: linearity & stability")
+        ax.set_title("High-power RF amplitude sweep: linearity & stability")
         ax.legend(frameon=False, fontsize=8.2, loc="lower right")
 
         ax = axes[1]
@@ -696,8 +726,8 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.plot(fer["power_scale"], fer["peak_dt_em_c"], marker="^", linestyle="--", linewidth=2.0, color="#7e22ce", label="ferrite EM heating dT_EM (deg C)")
         ax2 = ax.twinx()
         l3, = ax2.plot(opt["power_scale"], opt["peak_e_field"], marker="d", linestyle=":", color="#0f766e", label="optimized peak |E| (norm.)")
-        ax.set_xlabel(r"incident radar power multiplier $(E/E_0)^2$")
-        ax.set_ylabel("transient radar self-heating dT_EM (deg C)")
+        ax.set_xlabel(r"incident RF power multiplier $(E/E_0)^2$")
+        ax.set_ylabel("transient RF self-heating dT_EM (deg C)")
         ax2.set_ylabel("peak internal |E| (norm.)")
         ax.set_title("Quadratic Joule heating & dielectric field stress")
         h1, lab1 = ax.get_legend_handles_labels()
@@ -715,7 +745,7 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         # Left: progressive directional air-friction front-surface ablation (0 -> 3 cells)
         ax = axes[0]
         abl = wdf[wdf["category"] == "ablation"].copy()
-        abl["depth_lam"] = abl["param"] * (1.0 / 96.0) * CARRIER_F0
+        abl["depth_lam"] = abl["param"] * (1.0 / float(nx_run)) * f0_run
         case_labels = {
             "tm_0": ("TM 0 deg", "o", "-"),
             "tm_30": ("TM 30 deg", "s", "--"),
@@ -813,41 +843,190 @@ def plot_study3(data_dir: Path, out_dir: Path) -> None:
         ax.set_title("Drude ADE-FDTD plasma ionization sweep")
         ax.legend(frameon=False, fontsize=7.6, loc="lower left")
 
-        # Panel 3: Right-end PEC metal adhesion & Volkersen shear-lag stress at Mach 3.5 (T_back = 210 C)
+        # Panel 3: Right-end PEC metal adhesion & Volkersen shear-lag stress in matching regime
         ax = axes[2]
-        m35 = pdf[pdf["regime"] == "mach35_25km_T210C"].copy()
+        reg_key = "subsonic_0km_T35C" if prof_id == "subsonic" else "mach35_25km_T210C"
+        reg_title = "Subsonic 0 km, 35 C" if prof_id == "subsonic" else "Mach 3.5, 210 C"
+        m_reg = pdf[pdf["regime"] == reg_key].copy()
         metals_ord = ["Al_7075_T6", "Ti_6Al_4V", "Inconel_718", "Metallized_CSiC"]
         m_labels = ["Al 7075-T6\n(23.6ppm, 150C)", "Ti-6Al-4V\n(8.6ppm, 425C)",
                     "Inconel 718\n(13.0ppm, 650C)", "Met. C/SiC\n(3.0ppm, 1200C)"]
-        v9_sub = m35[m35["design"] == "optimized_v9"].set_index("metal").reindex(metals_ord)
-        v8_sub = m35[m35["design"] == "sic_cmc_baseline"].set_index("metal").reindex(metals_ord)
+        v9_sub = m_reg[m_reg["design"] == "optimized_v9"].set_index("metal").reindex(metals_ord)
+        v8_sub = m_reg[m_reg["design"] == "sic_cmc_baseline"].set_index("metal").reindex(metals_ord)
         x = np.arange(len(metals_ord))
         w = 0.34
         v9_mat = str(v9_sub["back_ply_mat"].iloc[0])
-        b1 = ax.bar(x - w / 2, v8_sub["shear_stress_mpa"], width=w, color="#f97316", alpha=0.85,
-                    label="v8 base (SiC_CMC, 4.2ppm)")
-        b2 = ax.bar(x + w / 2, v9_sub["shear_stress_mpa"], width=w, color="#b91c1c", alpha=0.92,
-                    label=f"v9 base ({v9_mat}, {v9_sub['ply_cte_ppm'].iloc[0]:.1f}ppm)")
-        # Allowable bondline shear strength cap per substrate
+        ymax_p3 = max(74.0, float(np.max(np.minimum(120.0, v9_sub["shear_stress_mpa"].to_numpy()))) * 1.25)
+        ax.bar(x - w / 2, v8_sub["shear_stress_mpa"].to_numpy(), width=w, color="#f97316", alpha=0.85,
+               label="SiC_CMC ceramic base (4.2ppm)")
+        ax.bar(x + w / 2, v9_sub["shear_stress_mpa"].to_numpy(), width=w, color="#b91c1c", alpha=0.92,
+               label=f"{ver_tag} base ({v9_mat}, {v9_sub['ply_cte_ppm'].iloc[0]:.1f}ppm)")
         for i, m in enumerate(metals_ord):
             allow = float(v9_sub.loc[m, "tau_allow_mpa"])
             st = str(v9_sub.loc[m, "status"])
             sf = float(v9_sub.loc[m, "safety_factor"])
+            v9_tau = float(v9_sub.loc[m, "shear_stress_mpa"])
+            v8_tau = float(v8_sub.loc[m, "shear_stress_mpa"])
             ax.plot([i - 0.40, i + 0.40], [allow, allow], color="#0f172a", linewidth=2.0, linestyle="--")
-            badge_y = max(allow, float(v8_sub.loc[m, "shear_stress_mpa"]), float(v9_sub.loc[m, "shear_stress_mpa"])) + 2.2
+            badge_y = min(ymax_p3 - 11.0, max(allow, min(ymax_p3, v8_tau), min(ymax_p3, v9_tau)) + 2.0)
             badge_col = "#dc2626" if "FAIL" in st else ("#d97706" if st == "MARGINAL" else "#15803d")
-            badge_txt = "THERMAL FAIL\n(>150 C)" if st == "THERMAL_FAIL" else f"v9 {st}\n(SF={sf:.1f}x)"
-            ax.text(i, badge_y, badge_txt, ha="center", va="bottom", fontsize=7.2,
+            badge_txt = "THERMAL FAIL\n(>150 C)" if st == "THERMAL_FAIL" else f"{st}\n(SF={sf:.1f}x)"
+            ax.text(i, badge_y, badge_txt, ha="center", va="bottom", fontsize=7.1,
                     fontweight="bold", color=badge_col)
         ax.plot([], [], color="#0f172a", linewidth=2.0, linestyle="--", label="bond shear limit (MPa)")
         ax.set_xticks(x)
         ax.set_xticklabels(m_labels, fontsize=7.6)
         ax.set_ylabel("Volkersen edge shear stress (MPa)")
-        ax.set_ylim(0.0, 74.0)
-        ax.set_title("Right-end PEC backplate adhesion (Mach 3.5, 210 C)")
-        ax.legend(frameon=False, fontsize=7.5, loc="upper left")
+        ax.set_ylim(0.0, ymax_p3)
+        ax.set_title(f"Right-end PEC substrate compatibility ({reg_title})")
+        ax.legend(frameon=False, fontsize=7.4, loc="upper left")
 
         fig.savefig(out_dir / "08_study3_atmosphere_plasma_pec.png", dpi=180)
+        plt.close(fig)
+
+    if bench_fp.exists() and bs11_fp.exists():
+        bdf = pd.read_csv(bench_fp)
+        bs11 = pd.read_csv(bs11_fp)
+
+        fig, axes = plt.subplots(1, 3, figsize=(18.4, 5.2), constrained_layout=True)
+
+        # Panel 1: Same-grid, same-thickness S11(f) comparison across all 4 in-solver methods
+        ax = axes[0]
+        m_styles = [
+            ("optimized",           f"{ver_tag} optimized",  "-",  2.3, "#2563eb"),
+            ("flat_planar_cascade", "Flat planar cascade",   "--", 1.8, "#0d9488"),
+            ("dallenbach_uniform",  "Dallenbach uniform",    "-.", 1.7, "#ea580c"),
+            ("jaumann_3sheet",      "Jaumann 3-sheet",       ":",  2.0, "#7e22ce"),
+        ]
+        for mkey, mlab, ls, lw, col in m_styles:
+            sub = bs11[bs11["method"] == mkey].sort_values("f_norm")
+            if not sub.empty:
+                ax.plot(sub["f_norm"], sub["s11_db"], linestyle=ls, linewidth=lw, color=col, label=mlab)
+        ax.axhline(-10.0, color="#64748b", linestyle="--", linewidth=1.0, label="-10 dB (90% abs)")
+        ax.axhline(-20.0, color="#94a3b8", linestyle=":", linewidth=1.0, label="-20 dB (99% abs)")
+        ax.set_xlabel(rf"normalized frequency $f / f_0$  ($f_0 = {f0_run:.1f}\,c/L$)")
+        ax.set_ylabel(r"normal-incidence reflection loss $S_{11}$ (dB vs PEC)")
+        ax.set_ylim(-32.0, 2.0)
+        ax.set_title("Same-grid, same-thickness spectral S11 benchmark")
+        ax.legend(frameon=False, fontsize=7.6, loc="lower left", ncol=2)
+
+        # Panel 2: Thickness (d/lambda0) vs -10 dB fractional bandwidth Pareto chart + Rozanov ceiling + open datasheets
+        ax = axes[1]
+        fbw_grid = np.linspace(15.0, 148.0, 200)
+        f_frac = fbw_grid / 100.0
+        d_roz_mu1 = (10.0 / 171.45) * (f_frac / np.maximum(0.05, 1.0 - 0.25 * f_frac * f_frac))
+        d_roz_mu2 = d_roz_mu1 / 2.0
+        d_roz_mu5 = d_roz_mu1 / 5.0
+        ax.plot(d_roz_mu1, fbw_grid, color="#0f172a", linestyle="-", linewidth=1.8, label=r"Rozanov ceiling ($\mu_s=1$, -10 dB)")
+        ax.plot(d_roz_mu2, fbw_grid, color="#6b21a8", linestyle="--", linewidth=1.5, label=r"Rozanov ceiling ($\mu_s=2$, -10 dB)")
+        ax.plot(d_roz_mu5, fbw_grid, color="#a855f7", linestyle=":", linewidth=1.3, label=r"Rozanov ceiling ($\mu_s=5$, hi-$\mu$)")
+        ax.fill_betweenx(fbw_grid, 0.0, d_roz_mu5, color="#f1f5f9", alpha=0.8)
+
+        # Classical analytical references (exact closed-form Maxwell equations)
+        ax.scatter([0.25, 0.75], [74.9, 125.0], marker="D", s=46, color="#64748b", zorder=4, label="Analytical (Salisbury / Jaumann)")
+        ax.annotate("Salisbury\n(0.25 lam0)", xy=(0.25, 74.9), xytext=(6, -15), textcoords="offset points", fontsize=6.7, color="#475569")
+        ax.annotate("3-sheet Jaumann\n(0.75 lam0)", xy=(0.75, 125.0), xytext=(8, -6), textcoords="offset points", fontsize=6.7, color="#475569")
+
+        # Verified open commercial microwave absorber datasheets (Laird Eccosorb & Cuming C-RAM)
+        comm_pts = [
+            (0.085, 120.0, "Eccosorb FGM-125\n(3.2mm hi-mu)", (7, 4)),
+            (0.425, 100.0, "Eccosorb AN-73\n(10mm foam)", (8, 3)),
+            (0.680, 135.0, "Eccosorb AN-74\n(19mm foam)", (8, 4)),
+            (0.440,  57.0, "C-RAM AR-0.375\n(9.5mm)", (8, -10)),
+            (0.550,  77.0, "C-RAM AR-0.50\n(12.7mm)", (8, -10)),
+        ]
+        ax.scatter([p[0] for p in comm_pts], [p[1] for p in comm_pts],
+                   marker="^", s=52, color="#16a34a", edgecolor="#14532d", linewidth=0.7, zorder=5,
+                   label="Open commercial datasheets")
+        for dx_v, fb_v, txt, ofs in comm_pts:
+            ax.annotate(txt, xy=(dx_v, fb_v), xytext=ofs, textcoords="offset points", fontsize=6.4, color="#166534")
+
+        # Previous v9 ceramic baseline + current run optimized & in-solver baselines
+        ax.scatter([1.95], [81.0], marker="s", s=60, color="#f97316", edgecolor="black", linewidth=0.8, zorder=6,
+                   label="v9 ceramic trunk (1.95 lam0)")
+        opt_row = bdf[bdf["method"] == "optimized"].iloc[0]
+        ax.scatter([float(opt_row["d_lam0"])], [float(opt_row["pct_band_10db"])],
+                   marker="*", s=165, color="#2563eb", edgecolor="black", linewidth=0.8, zorder=7,
+                   label=f"{ver_tag} ({float(opt_row['d_lam0']):.2f} lam0, {float(opt_row['rozanov_eff_pct']):.1f}% Roz.)")
+        ax.set_xlabel(r"coating electrical thickness $d / \lambda_0$")
+        ax.set_ylabel("bandwidth coverage <= -10 dB (%)")
+        ax.set_xlim(0.0, 2.25)
+        ax.set_ylim(0.0, 155.0)
+        ax.set_title("Thickness-bandwidth Pareto vs Rozanov limit & datasheets")
+        ax.legend(frameon=False, fontsize=6.7, loc="lower right")
+
+        # Panel 3: Multi-metric in-solver benchmark bar scorecard
+        ax = axes[2]
+        m_ord = ["optimized", "flat_planar_cascade", "dallenbach_uniform", "jaumann_3sheet"]
+        m_disp = [f"{ver_tag}\noptimized", "Flat planar\ncascade", "Dallenbach\nuniform", "Jaumann\n3-sheet"]
+        sub_b = bdf.set_index("method").reindex(m_ord)
+        metrics = pd.DataFrame({
+            "TM 0 deg (%)": sub_b["abs_tm0"].to_numpy() * 100.0,
+            "TM 45 deg (%)": sub_b["abs_tm45"].to_numpy() * 100.0,
+            "TE 45 deg (%)": sub_b["abs_te45"].to_numpy() * 100.0,
+            "Rozanov eff. (%)": sub_b["rozanov_eff_pct"].to_numpy(),
+        }, index=m_disp)
+        metrics.plot(kind="bar", ax=ax, width=0.80, color=["#2563eb", "#0891b2", "#d97706", "#7e22ce"])
+        for container in ax.containers:
+            ax.bar_label(container, fmt="%.0f", padding=1.5, fontsize=6.8)
+        ax.set_ylim(0.0, 118.0)
+        ax.set_ylabel("score (%)")
+        ax.set_xlabel("")
+        ax.set_title("In-solver apples-to-apples scorecard (same thickness)")
+        ax.tick_params(axis="x", rotation=0, labelsize=8.0)
+        ax.legend(frameon=False, fontsize=7.6, ncol=2, loc="upper center")
+
+        fig.savefig(out_dir / "09_study3_benchmark_suite.png", dpi=180)
+        plt.close(fig)
+
+    if bond_fp.exists():
+        adf = pd.read_csv(bond_fp)
+        fig, axes = plt.subplots(1, 2, figsize=(14.2, 4.9), constrained_layout=True)
+
+        # Left: RF absorption impact & peak bondline temperature across all 6 adhesives/joining systems
+        ax = axes[0]
+        x = np.arange(len(adf))
+        w = 0.35
+        ax.bar(x - w / 2, adf["abs_tm0"] * 100.0, width=w, color="#2563eb", label="TM 0 deg abs (%)")
+        ax.bar(x + w / 2, adf["abs_tm45"] * 100.0, width=w, color="#0891b2", label="TM 45 deg abs (%)")
+        ax2 = ax.twinx()
+        l_tb, = ax2.plot(x, adf["t_bond_peak_c"], marker="o", linestyle="-.", linewidth=1.8, color="#dc2626",
+                         label="bondline peak T (deg C)")
+        ax.set_xticks(x)
+        ax.set_xticklabels(adf["label"], rotation=18, ha="right", fontsize=8.0)
+        ax.set_ylim(0.0, 116.0)
+        ax.set_ylabel("broadband absorption (%)")
+        ax2.set_ylabel("bondline peak temperature (deg C)", color="#dc2626")
+        ax2.set_ylim(0.0, max(120.0, float(adf["t_bond_peak_c"].max()) * 1.35))
+        sub_name = str(adf["substrate"].iloc[0]) if not adf.empty else "PEC"
+        ax.set_title(f"Adhesive / joining interlayer RF & thermal impact ({sub_name})")
+        h1, lab1 = ax.get_legend_handles_labels()
+        ax.legend(h1 + [l_tb], lab1 + ["bondline peak T (deg C)"], frameon=False, fontsize=7.8, loc="upper center", ncol=3)
+
+        # Right: Volkersen bond shear stress vs allowable strength + PASS/FAIL status
+        ax = axes[1]
+        tau = adf["shear_stress_mpa"].to_numpy()
+        allow = adf["tau_allow_mpa"].to_numpy()
+        cols = ["#16a34a" if st == "PASS" else ("#d97706" if st == "MARGINAL" else "#dc2626") for st in adf["status"]]
+        ax.bar(x, tau, width=0.52, color=cols, alpha=0.88, label="predicted edge shear stress (MPa)")
+        for i in range(len(adf)):
+            ax.plot([i - 0.34, i + 0.34], [allow[i], allow[i]], color="#0f172a", linewidth=2.0, linestyle="--")
+            st = str(adf["status"].iloc[i])
+            sf = float(adf["safety_factor"].iloc[i])
+            tlim = float(adf["t_max_bond_c"].iloc[i])
+            by = max(tau[i], allow[i]) + 1.5
+            btxt = f"{st}\nSF={sf:.1f}x\nTmax={tlim:.0f}C" if sf < 99.0 else f"{st}\nSF>99x\nTmax={tlim:.0f}C"
+            bcol = "#15803d" if st == "PASS" else ("#b45309" if st == "MARGINAL" else "#b91c1c")
+            ax.text(i, by, btxt, ha="center", va="bottom", fontsize=6.8, fontweight="bold", color=bcol)
+        ax.plot([], [], color="#0f172a", linewidth=2.0, linestyle="--", label="allowable bond shear limit (MPa)")
+        ax.set_xticks(x)
+        ax.set_xticklabels(adf["label"], rotation=18, ha="right", fontsize=8.0)
+        ax.set_ylabel("Volkersen edge shear stress (MPa)")
+        ax.set_ylim(0.0, max(62.0, float(np.max(np.maximum(tau, allow))) * 1.32))
+        ax.set_title(f"Adhesive mechanical & thermal qualification ({prof_id} on {sub_name})")
+        ax.legend(frameon=False, fontsize=7.8, loc="upper left")
+
+        fig.savefig(out_dir / "10_study3_bondline_adhesives.png", dpi=180)
         plt.close(fig)
 
 

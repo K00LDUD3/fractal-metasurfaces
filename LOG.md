@@ -478,3 +478,57 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
   1. Continuous conductive seawater/rain films still require a superhydrophobic/oleophobic ceramic topcoat (beading droplets before airflow shear prevents continuous Fresnel sheet reflection).
   2. Overdense plasma blackout (`fp/f0 > 0.71` oblique, `>= 1.0` normal) is an external ionized-air reflection wall — stealth above Mach 5 requires aerodynamic shock-weakening / electrophilic plasma quenchants alongside the RAM tile.
   3. Real vendor `$/m^2` pricing (currently tracked only as dimensionless `cost_index`) and full 3D Bloch-periodic dual-azimuth optimization remain open for when vendor economic quotes and 3D CAD integration are supplied.
+
+
+---
+
+## 2026-11-30 — Entry 11: v10.1.1 [Parent: v9 | Track .1: subsonic] — thin magnetic-elastomer coating, adhesive bondline & 4-tier benchmark suite
+
+### Motivation (transitioning from generalized v1-v9 trunk to v{MAJOR}.{TRACK}.{ITER} specialization + rigorous benchmarking)
+- `v1`–`v9` established the generalized multi-physics trunk, culminating in a `1.95 lambda_0` (`58.5 mm` @ 10 GHz, `90.4 kg/m^2`) all-ceramic coating surviving `0–42 km` and Mach `0.8–4.8`.
+- However, benchmarking against the **Rozanov (2000) causality thickness–bandwidth limit** highlighted that one universal high-temperature ceramic stack is ~`4x` thicker and heavier than needed for subsonic atmospheric applications (`M <= 0.85`, `0–12 km`, `T <= 80 C`), where magnetic elastomers remain safely below their thermal/Curie ceilings and aluminum substrates (`Al 7075-T6`) can be joined with compliant elastomeric adhesives.
+- `v10` introduces the shared specialization & benchmarking foundation (`src/profiles.hpp`, explicit finite-thickness adhesive/joining interlayer physics, radiative cooling support, dynamic dual-Curie roll-off for `NiZn_Ferrite` `200 C` vs `CIP_Silicone` `770 C`, and an automatic 4-baseline + Rozanov benchmark suite), and executes **Track `.1` Iteration 1 (`v10.1.1`)** targeting a thin `0.44 lambda_0` (`13.2 mm` @ 10 GHz) subsonic broadband coating on `Al 7075-T6` bonded via `0.45 mm` `RTV Silicone`.
+
+### Changes made (`src/profiles.hpp`, `src/metasurface.hpp`, `src/main.cpp`, `scripts/plot_results.py`, `MATRIX.md`)
+- Added `src/profiles.hpp` defining:
+  - 4 named flight-regime presets (`--profile subsonic|transonic|supersonic|hypersonic`), selectable with full CLI override support and `--version-tag`.
+  - Two regime-specific 6-material catalogs: `polymer_magnetic_catalog()` (`PTFE_Radome`, `Quartz_Polyimide`, `Carbon_Elastomer`, `SiC_f_SiO2`, `CIP_Silicone` [carbonyl iron powder silicone, `T_C = 770 C, T_max = 180 C`], `NiZn_Ferrite` [`T_C = 200 C`]) over `Syntactic_Foam_Core` (`eps_r = 1.30, rho = 0.25 g/cm^3`), alongside `ceramic_hightemp_catalog()` over `Porous_SiO2_Core` / `Porous_Al2O3_Core`.
+  - 6-system adhesive/joining catalog (`rtv_silicone`, `polysulfide`, `toughened_epoxy`, `bmi_structural`, `active_ti_braze`, `cosinter_csic`) with finite physical thickness, permittivity, thermal conductivity, modulus, shear strength, and temperature ceilings.
+- Extended `step_coupled_tm/te_magnetic_thermal` and `make_kap_tile` with:
+  - Sub-cell homogenized finite-thickness bondline interlayer at the right PEC boundary (parallel effective permittivity/loss for dielectric glues; harmonic series thermal resistance for all adhesives; zero dielectric gap for electrically conductive metallic brazes).
+  - Exact dual-Curie magnetic roll-off (`200 C` for `NiZn_Ferrite`, `770 C` for `CIP_Silicone`).
+  - Frequency-scalable `eval_oblique_source(..., carrier_f0)` enabling high spatial resolution (`28 cells/lambda_0` at `f0 = 4.0, nx = 112`) inside thin `0.44 lambda_0` coatings without excessive timestep cost.
+  - Stefan-Boltzmann linearized radiative cooling (`--rad-eps`) inside `solve_aero_u1_h` for high-temperature tracks.
+- Added **Section 11 In-Solver 4-Baseline Benchmark & Rozanov Suite** (`study3_benchmark.csv`, `study3_benchmark_s11.csv`), **Section 12 6-Adhesive Bondline Audit** (`study3_bondline_audit.csv`), and run metadata export (`study3_meta.csv`).
+- Updated `scripts/plot_results.py` to be metadata-driven (`f0`, `nx`, catalog names, core name, `mass_limit`) and added two new figures: `09_study3_benchmark_suite.png` (same-grid `S11` overlay, Rozanov + open commercial datasheet Pareto chart, and apples-to-apples scorecard) and `10_study3_bondline_adhesives.png` (6-adhesive RF, thermal & mechanical qualification). Saved all 10 plots to `graphs/v10_subsonic/v10.1.1_al7075_silicone_maritime/` (`v1`–`v9` untouched) and created `MATRIX.md`.
+
+### Local run results (`--study 3 --profile subsonic --version-tag v10.1.1 --epochs 50 --out sandbox/initiatives/fractal-metasurfaces/outputs/v10_subsonic/v10.1.1_al7075_silicone_maritime`, CUDA/f64)
+- Build: zero errors, zero warnings. Runtime: ~10 min.
+- Resource telemetry: `VRAM: jit_peak=134.7 MiB`, `RAM: rss=305.4 MiB`, `IO: written=40.37 MiB`.
+- **Converged thin 4-ply subsonic stack** (`d = 0.440 lambda_0 = 13.2 mm @ 10 GHz` — `4.4x` thinner than `v9`; `areal_density = 1.744 g/cm^3 -> 23.0 kg/m^2 @ 10 GHz` — `3.9x` lighter than `v9`; `loss 0.7764 -> 0.2452`, `gray = 0.0245`, `disc = 0.0020`, `vol = 0.4799`, `Tpk = 122.8 C`, `viol = 0.0 C`, `open_edges = 0`):
+  - Layer 0 (`0.450-0.478`): `NiZn_Ferrite` (`p = 1.0000`, fill `33.4%` = `1`-cell skin + cone tips over `Syntactic_Foam_Core`, peak `117.7 C`).
+  - Layers 1–3 (`0.478-0.560`): `CIP_Silicone` (`p = 0.998–0.999`, fill `40.7% -> 57.7% -> 62.6%` symmetric rounded magnetic-elastomer cones embedded in `Syntactic_Foam_Core`, peak `122.8 C < 180 C`, bonded to `Al 7075-T6` through `0.45 mm` `RTV Silicone`).
+- **Broadband `0.50-1.50 f0` (`>3:1` band) snapped performance:**
+  - `TM 0 deg`: **`92.6%`** (`S11` min `-22.10 dB`, mean `-13.10 dB`, **`91.5%` of 3:1 band `<= -10 dB`**, contiguous `FBW = 78.2%`; eroded **`95.1%`**, dilated `90.5%`, `+-10%` `91.3-93.2%`).
+  - `TM 30 deg`: **`86.6%`** (eroded **`93.8%`**).
+  - `TM 45 deg`: **`77.5%`** (`+11.1 pts` higher than `v9` at `1/4` the thickness; eroded **`91.8%`**!).
+  - `TE 0 deg`: **`93.3%`** (`+5.9 pts` vs `v9`; `S11` min `-25.6 dB`).
+  - `TE 45 deg`: **`85.4%`** (eroded **`93.9%`**).
+- **In-solver 4-baseline & Rozanov benchmark (`study3_benchmark.csv`, identical `0.440 lambda_0` = `13.2 mm` @ 10 GHz):**
+  - `v10.1.1 optimized` (`23.0 kg/m^2`, `mu_s_eff = 1.69`): `TM 0 = 92.6%`, `TM 45 = 77.5%`, `TE 45 = 85.4%`, `91.5% <= -10 dB`, **`Rozanov = 16.75%`**.
+  - `flat_planar_cascade` (`23.0 kg/m^2`, identical layer materials & fill without 2D cones): `TM 0 = 56.2%`, `TM 45 = 44.6%`, `0.0% <= -10 dB`, `Rozanov = 5.25%` -> **2D periodic cone structuring delivers `+36.4 pts` on `TM 0`, `+32.9 pts` on `TM 45`, and `3.2x` higher Rozanov efficiency at identical mass.**
+  - `dallenbach_uniform` (solid `NiZn_Ferrite`, `55.4 kg/m^2`, `mu_s_eff = 3.13`): `TM 0 = 92.2%`, `TM 45 = 80.0%`, `93.2% <= -10 dB`, `Rozanov = 8.11%` -> **`v10.1.1` matches/exceeds solid ferrite while cutting weight by `58.5%` and more than doubling Rozanov efficiency (`2.06x`).**
+  - `jaumann_3sheet` (`5.3 kg/m^2`, 3 resistive sheets): `TM 0 = 53.0%`, `TM 45 = 55.1%`, `0.0% <= -10 dB`, `Rozanov = 7.14%` (too thin for a classical non-magnetic 3-sheet Jaumann at `0.44 lambda_0`).
+  - On the open commercial Pareto chart (`09_study3_benchmark_suite.png`), `v10.1.1` (`0.44 lambda_0, 91.5%`) sits right beside published `Eccosorb AN-73` (`0.425 lambda_0, 10 mm`) and above `C-RAM AR-0.375` (`9.5 mm`) and `C-RAM AR-0.50` (`12.7 mm`).
+- **6-Adhesive Bondline Audit on `Al 7075-T6` (`study3_bondline_audit.csv`, `T_back = 35 C`):**
+  - `RTV Silicone` (`0.45 mm`, `eps_r = 3.1`, `kappa = 2.5e-4`): `TM 0 = 92.61%` vs `92.83%` for an ideal conductive bond (`-0.22 pts` RF penalty), peak bondline `71.0 C` (`+7.0 C` vs conductive, `79 C` margin below `Al 7075`'s `150 C` ceiling), shear stress `0.0057 MPa` (`SF > 785x`, water/salt resistant, `PASS`).
+  - `Polysulfide` (`0.45 mm`, fuel/salt resistant): `TM 0 = 92.61%`, `70.3 C`, `0.013 MPa` (`SF > 500x`, `PASS`).
+  - `Toughened Epoxy` (`0.36 mm`, `150 C`): `TM 0 = 92.66%`, `67.7 C`, `1.86 MPa` (`SF = 14.0x`, `PASS`).
+  - Note: high-temperature joining processes (`Active Ti Braze`, `Co-Sintered C/SiC`) pass *service-temperature* stress checks at `35 C` but are physically excluded on `Al 7075-T6` because their brazing/sintering process temperatures (`> 700 C`) exceed aluminum's melting point (`~477-635 C`); explicit process-temperature compatibility flags should be added in `v10.1.2`.
+- **Weather, ablation & out-of-envelope thermal confirmation:**
+  - Wet/fouling survival improved substantially over `v9` at `TM 45 deg` (`+39.4%` rain, `+49.6%` mud+soot, `+30.5%` seawater vs `< 0%` in `v9`) while `TE 0` holds `75.4%` (rain) and `69.8%` (seawater).
+  - Out-of-envelope heating (`05_study3_curie_thermal_sweep.png`) confirms why specialization is essential: `v10.1.1` has `0.0 C` violation up to `T_rec = 100 C`, then degrades above `180-200 C` as the silicone matrix overheats and the front `NiZn_Ferrite` skin demagnetizes (while the pure-ferrite control plunges from `88.3%` down to `43.9%`).
+
+### Key findings feeding directly into v10.1.2 (Subsonic Iteration 2)
+1. **Low-index hydrophobic outer fairing (`PTFE_Radome` over `CIP_Silicone`):** In `v10.1.1`, `eroded` (removing the `1`-cell dense `NiZn_Ferrite` front skin) jumped absorption across EVERY angle to **`95.1% / 93.8% / 91.8% / 93.1% / 93.9%`** (`+14.3 pts` on `TM 45 deg`!). Constraining Layer 0 to a dielectric weather fairing (`PTFE_Radome` / `Quartz_Polyimide`) or adding a hydrophobic low-index front fairing will unlock `>90%` oblique absorption, eliminate the `200 C` Curie drop on Layer 0, and drop areal mass below `18 kg/m^2`.
+2. **Thinner envelope target (`0.28-0.34 lambda_0`, `8-10 mm` @ 10 GHz) + process-temperature check on adhesives:** Pushing thickness down toward `0.30 lambda_0` (`9 mm`) will raise Rozanov efficiency further (`> 25%`) while adding explicit substrate-vs-adhesive process-temperature checks prevents high-temp brazes from showing as valid on aluminum.
