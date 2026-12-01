@@ -1044,6 +1044,9 @@ def main() -> None:
     plot_study1_s11_spectrum(args.data, args.out)
     plot_study2(args.data, args.out)
     plot_study3(args.data, args.out)
+    if (args.data / "study4").exists():
+        from plot_results_3d import plot_study4_suite
+        plot_study4_suite(args.data, args.out)
 
 
 if __name__ == "__main__":

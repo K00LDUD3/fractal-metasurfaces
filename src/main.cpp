@@ -1,4 +1,5 @@
 #include "metasurface.hpp"
+#include "metasurface3d.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -10,14 +11,15 @@ namespace {
 void print_usage(const char *argv0) {
     std::cout
         << "Usage: " << argv0 << " [options]\n"
-        << "  --study <all|1|2|3>    Study selector (default: all)\n"
+        << "  --study <all|1|2|3|4>  Study selector (default: all; 4 = 3D periodic/Bloch D4)\n"
         << "  --backend <cuda|llvm>  Execution backend (default: cuda)\n"
-        << "  --profile <name>       Study 3 flight-regime preset: subsonic|transonic|supersonic|hypersonic\n"
-        << "  --version-tag <str>    Optional version label recorded in metadata CSV (e.g. v10.1.1)\n"
+        << "  --profile <name>       Study 3/4 flight-regime preset: subsonic|transonic|supersonic|hypersonic\n"
+        << "  --version-tag <str>    Optional version label recorded in metadata CSV (e.g. v11.1.1)\n"
         << "  --adhesive <id>        Bondline interlayer: rtv_silicone|polysulfide|toughened_epoxy|bmi_structural|active_ti_braze|cosinter_csic\n"
         << "  --substrate <name>     Backing substrate: Al_7075_T6|Ti_6Al_4V|Inconel_718|Metallized_CSiC\n"
         << "  --f0 <double>          Dimensionless carrier frequency f0*L/c (default: 6.5, or profile preset)\n"
         << "  --rad-eps <double>     Front-skin radiative cooling emissivity (default: 0, or profile preset)\n"
+        << "  --dielectric-front-skin Study 4: restrict front skin (Layer 0) to low-index dielectric fairings\n"
         << "  --no-benchmarks        Skip in-solver 4-baseline benchmark & Rozanov audit\n"
         << "  --nx <int>             Grid cells along x (and y unless --ny is set; default: 96)\n"
         << "  --ny <int>             Grid cells along y (square cells => Ly = ny/nx; default: nx)\n"
@@ -96,6 +98,30 @@ void dispatch_studies(const std::string &study, const metasurface::RunConfig &cf
             std::cout << s3.selected_layers[l] << (l + 1 < s3.selected_layers.size() ? " | " : "");
         std::cout << "]\n";
     }
+    if (study == "4") {
+        auto s4 = metasurface::run_study4_3d_periodic_absorber<B>(cfg);
+        std::cout << std::fixed << std::setprecision(4)
+                  << "[study4] done: loss " << s4.init_loss << " -> " << s4.final_loss
+                  << ", A(0|30s/p|45p0s/p|45p45s/p)=" << s4.abs_0 << "|" << s4.abs_30_s << "/" << s4.abs_30_p
+                  << "|" << s4.abs_45_p0_s << "/" << s4.abs_45_p0_p
+                  << "|" << s4.abs_45_p45_s << "/" << s4.abs_45_p45_p
+                  << ", snapped(nom/ero/dil/-10%/+10%)=" << s4.snapped_abs_0
+                  << "/" << s4.snapped_abs_eroded << "/" << s4.snapped_abs_dilated
+                  << "/" << s4.snapped_abs_mat_lo << "/" << s4.snapped_abs_mat_hi
+                  << ", vol=" << s4.final_vol_frac
+                  << ", gray=" << s4.final_grayness
+                  << ", disc=" << s4.final_discreteness
+                  << ", d=" << s4.d_lam0 << "lam0(" << s4.d_mm_ref << "mm," << s4.areal_mass_kgm2 << "kg/m2)"
+                  << ", pitch=" << s4.pitch_lam0 << "lam0(" << s4.pitch_mm_ref << "mm)"
+                  << ", Rozanov=" << s4.rozanov_eff_pct << "%"
+                  << ", band10dB=" << s4.fbw_10db_pct << "%"
+                  << ", Tpk=" << s4.final_peak_temp << "C"
+                  << ", open_edges=" << s4.open_mesh_edges
+                  << ", layers=[";
+        for (size_t l = 0; l < s4.selected_layers.size(); ++l)
+            std::cout << s4.selected_layers[l] << (l + 1 < s4.selected_layers.size() ? " | " : "");
+        std::cout << "]\n";
+    }
 }
 
 } // namespace
@@ -170,6 +196,8 @@ int main(int argc, char **argv) {
             cfg.rad_emissivity = std::stod(require_value(i, arg));
         } else if (arg == "--no-benchmarks") {
             cfg.run_benchmarks = false;
+        } else if (arg == "--dielectric-front-skin") {
+            cfg.dielectric_front_skin = true;
         } else if (arg == "--nx") {
             size_t n = static_cast<size_t>(std::stoull(require_value(i, arg)));
             cfg.nx   = n;
@@ -237,8 +265,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (study != "all" && study != "1" && study != "2" && study != "3") {
-        std::cerr << "Invalid --study value: " << study << " (expected all, 1, 2, or 3)\n";
+    if (study != "all" && study != "1" && study != "2" && study != "3" && study != "4") {
+        std::cerr << "Invalid --study value: " << study << " (expected all, 1, 2, 3, or 4)\n";
         return 1;
     }
     if (backend != "cuda" && backend != "llvm") {

@@ -46,6 +46,7 @@ struct AdhesiveSpec {
     double tau_allow_mpa;   ///< Allowable lap-shear / pull-off bond strength (MPa)
     double t_min_c;         ///< Minimum continuous service temp (deg C)
     double t_max_c;         ///< Maximum continuous service temp (deg C)
+    double t_process_c;     ///< Required cure / brazing / sintering process temperature (deg C)
     const char *moisture;   ///< Moisture / chemical environment suitability
 };
 
@@ -54,6 +55,7 @@ struct PecSubstrateSpec {
     double cte_ppm;
     double e_sub_gpa;
     double tmax_c;
+    double t_proc_max_c;    ///< Max fabrication / bonding process temperature before melting or over-aging (deg C)
     double density_gcc;
     double e_bond_eff_gpa;
     double tau_allow_mpa;
@@ -67,12 +69,12 @@ constexpr size_t kNumSubstrates  = 4;
 
 inline const std::array<AdhesiveSpec, kNumAdhesives> &adhesive_catalog() {
     static const std::array<AdhesiveSpec, kNumAdhesives> kList {{
-        { "rtv_silicone",    "RTV Silicone",      3.10, 0.05, false, 2.5e-4, 0.015,  0.008,  4.5, -65.0,  200.0, "Water/salt resistant" },
-        { "polysulfide",     "Polysulfide",       3.80, 0.08, false, 2.8e-4, 0.015,  0.018,  6.5, -55.0,  135.0, "Fuel/salt resistant" },
-        { "toughened_epoxy", "Toughened Epoxy",   3.60, 0.10, false, 4.0e-4, 0.012,  2.600, 26.0, -55.0,  150.0, "Moisture sealed" },
-        { "bmi_structural",  "BMI Structural",    3.40, 0.12, false, 4.5e-4, 0.012,  3.500, 24.0, -55.0,  245.0, "Moisture sealed" },
-        { "active_ti_braze", "Active Ti Braze",   1.00, 0.00, true,  5.0e-3, 0.004, 25.000, 45.0, -65.0,  500.0, "Hermetic metallic" },
-        { "cosinter_csic",   "Co-Sintered C/SiC", 1.00, 0.00, true,  5.5e-3, 0.004, 30.000, 50.0, -65.0, 1100.0, "Hermetic ceramic" },
+        { "rtv_silicone",    "RTV Silicone",      3.10, 0.05, false, 2.5e-4, 0.015,  0.008,  4.5, -65.0,  200.0,   25.0, "Water/salt resistant" },
+        { "polysulfide",     "Polysulfide",       3.80, 0.08, false, 2.8e-4, 0.015,  0.018,  6.5, -55.0,  135.0,   25.0, "Fuel/salt resistant" },
+        { "toughened_epoxy", "Toughened Epoxy",   3.60, 0.10, false, 4.0e-4, 0.012,  2.600, 26.0, -55.0,  150.0,  120.0, "Moisture sealed" },
+        { "bmi_structural",  "BMI Structural",    3.40, 0.12, false, 4.5e-4, 0.012,  3.500, 24.0, -55.0,  245.0,  190.0, "Moisture sealed" },
+        { "active_ti_braze", "Active Ti Braze",   1.00, 0.00, true,  5.0e-3, 0.004, 25.000, 45.0, -65.0,  500.0,  780.0, "Hermetic metallic" },
+        { "cosinter_csic",   "Co-Sintered C/SiC", 1.00, 0.00, true,  5.5e-3, 0.004, 30.000, 50.0, -65.0, 1100.0, 1350.0, "Hermetic ceramic" },
     }};
     return kList;
 }
@@ -88,10 +90,10 @@ inline const AdhesiveSpec &find_adhesive(std::string_view id) {
 
 inline const std::array<PecSubstrateSpec, kNumSubstrates> &substrate_catalog() {
     static const std::array<PecSubstrateSpec, kNumSubstrates> kList {{
-        { "Al_7075_T6",      23.6,  71.7,  150.0, 2.81,  2.5, 22.0,  180.0, "Compliant elastomeric / epoxy adhesive" },
-        { "Ti_6Al_4V",        8.6, 114.0,  425.0, 4.43, 25.0, 45.0,  500.0, "Active Ti-ceramic braze / compliant foil" },
-        { "Inconel_718",     13.0, 200.0,  650.0, 8.19, 28.0, 55.0,  700.0, "Ni-superalloy active braze + strain pad" },
-        { "Metallized_CSiC",  3.0, 180.0, 1200.0, 2.10, 30.0, 50.0, 1100.0, "Co-sintered C/SiC + metallic conductive mesh" },
+        { "Al_7075_T6",      23.6,  71.7,  150.0,  175.0, 2.81,  2.5, 22.0,  180.0, "Compliant elastomeric / epoxy adhesive" },
+        { "Ti_6Al_4V",        8.6, 114.0,  425.0,  900.0, 4.43, 25.0, 45.0,  500.0, "Active Ti-ceramic braze / compliant foil" },
+        { "Inconel_718",     13.0, 200.0,  650.0,  980.0, 8.19, 28.0, 55.0,  700.0, "Ni-superalloy active braze + strain pad" },
+        { "Metallized_CSiC",  3.0, 180.0, 1200.0, 1600.0, 2.10, 30.0, 50.0, 1100.0, "Co-sintered C/SiC + metallic conductive mesh" },
     }};
     return kList;
 }

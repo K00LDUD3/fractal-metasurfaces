@@ -532,3 +532,57 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 ### Key findings feeding directly into v10.1.2 (Subsonic Iteration 2)
 1. **Low-index hydrophobic outer fairing (`PTFE_Radome` over `CIP_Silicone`):** In `v10.1.1`, `eroded` (removing the `1`-cell dense `NiZn_Ferrite` front skin) jumped absorption across EVERY angle to **`95.1% / 93.8% / 91.8% / 93.1% / 93.9%`** (`+14.3 pts` on `TM 45 deg`!). Constraining Layer 0 to a dielectric weather fairing (`PTFE_Radome` / `Quartz_Polyimide`) or adding a hydrophobic low-index front fairing will unlock `>90%` oblique absorption, eliminate the `200 C` Curie drop on Layer 0, and drop areal mass below `18 kg/m^2`.
 2. **Thinner envelope target (`0.28-0.34 lambda_0`, `8-10 mm` @ 10 GHz) + process-temperature check on adhesives:** Pushing thickness down toward `0.30 lambda_0` (`9 mm`) will raise Rozanov efficiency further (`> 25%`) while adding explicit substrate-vs-adhesive process-temperature checks prevents high-temp brazes from showing as valid on aluminum.
+
+
+---
+
+## Entry 12 — v11.1.1: Full 3D Periodic/Bloch D4-Isotropic Engine & Subsonic Track (.1) with Dielectric Outer Fairing and 3D Visual Inspection Pack
+
+### Engineering Motivation
+Following the `v10.1.1` 2D subsonic baseline, two major structural upgrades were needed to move from 2D ridges (which are intrinsically anisotropic between ridges and cross-ridges) to a genuinely isotropic, physically buildable 3D coating:
+1. **True 3D Periodic / Bloch-Floquet Vector Maxwell + 3D Thermal Engine (`--study 4`, `src/metasurface3d.hpp`):** Replacing multi-tile 2D ribbon cross-sections with a single subwavelength 3D periodic/Bloch unit cell (`56 x 16 x 16 = 14,336` cubic Yee voxels, `16 x 16 x 16` coating subvolume = `4` plies x `4` voxels/ply, `36.4` voxels/`lambda_0`, exact 1D `x`-only Roden-Gedney CFS-PML, real 3D vector FDTD + 3D thermal + 3D ADE Drude plasma for `0 deg` `3:1` broadband waves, and exact complex 3D Bloch-Floquet FDTD with phase wraps `exp(+/- i Phi_y, +/- i Phi_z)` for oblique polar/azimuthal `s-pol` and `p-pol` waves). Enforcing exact 8-fold square dihedral (`D4`) symmetry on every depth slice guarantees exact `0 deg` `s/p` parity and near-zero azimuthal ripple across `0-360 deg`.
+2. **Dielectric Outer Fairing (`--dielectric-front-skin`) & Process-Temperature Adhesive Qualification (`PROC_FAIL`):** Addressing both findings from `v10.1.1`: (a) restricting Layer 0's exposed aerodynamic fairing skin to low-index weatherproof dielectrics (`PTFE_Radome` / `Quartz_Polyimide`) removes the front-face magnetic impedance step while keeping Layers 1-3 free across the entire polymer-magnetic catalog; (b) adding explicit substrate `t_proc_max_c` vs adhesive `t_process_c` checks flags high-temperature cures/brazes (`BMI 190 C`, `Active Ti Braze 780 C`, `Co-Sintered C/SiC 1350 C`) as `PROC_FAIL` on `Al 7075-T6` (`175 C` max fabrication limit).
+3. **Standalone 4-Figure 3D Visual Inspection Pack (`scripts/plot_results_3d.py`):** Built a vectorized NumPy + PIL per-pixel z-buffered Phong triangle rasterizer (`2x` SSAA) rendering watertight multi-material Marching-Cubes CAD meshes directly into PNGs — layer-by-layer top-down material/depth blueprints (`02a`), architectural quarter-cutaway + exploded 6-tier ply stack (`02b`), orthogonal + `45 deg` diagonal cross-sections + dome elevation map + 3D vector EM/thermal fields (`02c`), and `360 deg` full-hemisphere polar isotropy maps (`02d`).
+
+### Command & Configuration
+```bash
+./build/sandbox/initiatives/fractal-metasurfaces/fractal_metasurfaces \
+  --study 4 --profile subsonic --version-tag v11.1.1 --dielectric-front-skin \
+  --epochs 42 --out sandbox/initiatives/fractal-metasurfaces/outputs/v11_subsonic/v11.1.1_3d_al7075_silicone
+```
+- **Grid & Dimensions:** `56 x 16 x 16` (`14,336` voxels, `f0 = 2.64`, `steps = 560` = `7.39 T0`), coating thickness `d = 0.440 lambda_0 = 13.19 mm @ 10 GHz` (identical thickness to `v10.1.1`), isotropic square unit-cell pitch `Py = Pz = 0.440 lambda_0 = 13.19 mm` (zero grating lobes across `0.48-1.55 f0` at normal incidence and across `0-55 deg` at `f0`).
+- **Training Envelope:** `Al 7075-T6` backing + `RTV Silicone` bondline (`0.45 mm`), `Syntactic_Foam_Core` void-free matrix, `T_rec = 55 C`, `T_back = 35 C`, joint 11-branch 3D optimization (`0 deg` broadband, `30 deg s/p`, `45 deg phi=0 s/p`, `45 deg phi=45 s/p`, eroded, dilated, 2-cell front ablation, rainwater film).
+- **Compute Footprint:** `16-18 s/epoch` on CUDA FP64 (`775.8 s` total wall time including 30-angle hemisphere scan, 4-baseline benchmark, 6-adhesive audit, and watertight 3D mesh export), `jit_peak = 272.6 MiB` VRAM, `open_edges = 0` on both `1x1` (`146,804` tris) and `2x2` (`513,816` tris) meshes.
+
+### Issues Found & Fixed During Execution
+1. **Dr.Jit PTX cache miss on per-step pulse/Bloch scalars:** Initial smoke run baked step-varying pulse scalars (`sv`, `sr`, `si`) and Bloch phases (`cos/sin Phi`) as literal constants, triggering per-step PTX recompilation. Wrapping all per-step and per-case scalars in `B::opaque_scalar(...)` collapsed compilation to a single cached kernel per branch type (`16.0 s/epoch`).
+2. **Detached amplitude-sweep free-space subtraction scaling (`amp_scale != 1`):** Visual inspection of `06_study4_amplitude_audit.png` revealed `run_eval_3d` subtracted unscaled `c.free_*` instead of `amp_op * c.free_*` when evaluating `5x/15x/30x` incident E-field amplitudes. Fixed in `src/metasurface3d.hpp` and verified via exact 3D FDTD replay (`--epochs 0`): `97.17% -> 97.17% -> 97.17% -> 96.51%` across `1x -> 30x E` (`900x` incident power, `T_pk = 52.4 -> 118.9 C`, `0 C` violation).
+
+### Results (`v11.1.1` Discrete Snapped 3D Coating)
+- **Discovered 3D Multi-Material Architecture (front -> back, `42.65%` solid fill, `18.53 kg/m^2 @ 10 GHz`):**
+  - `Ply 0 (0.0-3.3 mm)`: `Quartz_Polyimide` (`25.0%` fill = `0.82 mm` flush protective dielectric outer skin over `2.47 mm` `Syntactic_Foam_Core` impedance standoff, `T_pk = 52.4 C`)
+  - `Ply 1 (3.3-6.6 mm)`: `NiZn_Ferrite` (`11.2%` fill = sharp `D4`-symmetric rounded magnetic dome caps, `T_pk = 46.7 C`)
+  - `Ply 2 (6.6-9.9 mm)`: `CIP_Silicone` (`55.3%` fill = flared high-Curie `770 C` dome mid-body bridging between neighbors, `T_pk = 41.5 C`)
+  - `Ply 3 (9.9-13.2 mm)`: `CIP_Silicone` (`79.1%` fill = interconnected diamond-void baseplate seated on `0.45 mm` `RTV Silicone` over `Al 7075-T6`, `T_pk = 37.8 C`)
+- **3D Broadband, Oblique, Dual-Pol & Full-Hemisphere Isotropy:**
+  - `0 deg` 3:1 broadband: **`97.17%`** (`s-pol = 0.971672`, `p-pol = 0.971672`, exact `|diff| = 0.000000e+00`, **`100.0%` of `0.5-1.5 f0` `<= -10 dB`**, `S11_min = -35.55 dB`, `S11_mean = -18.38 dB`, `FBW = 108%`).
+  - `15 deg`: `s-pol = 98.25-98.29%`, `p-pol = 98.55-98.59%`.
+  - `30 deg`: `s-pol = 97.61-97.72%`, `p-pol = 99.16-99.22%`.
+  - `45 deg`: `s-pol = 96.77-96.84%`, `p-pol = 98.65-98.69%` (azimuthal ripple `< 0.07%` across `0-360 deg`, `+19.3` pts above 2D `v10.1.1`!).
+  - `55 deg` (unseen during training): `s-pol = 92.43-92.49%` (`-11.2 dB`), `p-pol = 97.07-97.52%` (`-15.3 to -16.0 dB`), max azimuthal ripple across the entire `0-55 deg` hemisphere `= 0.45%`.
+- **In-Solver 3D Same-Thickness (`0.44 lambda_0 = 13.19 mm`) Benchmark & Rozanov Causality Efficiency:**
+  - `v11.1.1 optimized_3d` (`18.53 kg/m^2`): `0 deg = 97.2%`, `45 s/p = 96.8%/98.7%`, `100% <= -10 dB`, **`Rozanov = 22.97%`** (`+37%` higher than 2D `v10.1.1` at `19.4%` lower mass!).
+  - `flat_planar_cascade` (`18.53 kg/m^2`, identical plies without 3D domes): `0 deg = 73.7%`, `45 s/p = 64.2%/75.4%`, `0% <= -10 dB`, `Rozanov = 8.74%` (`2.63x` worse).
+  - `dallenbach_uniform` (`55.40 kg/m^2`, solid `NiZn_Ferrite`, `3.0x` heavier): `0 deg = 96.2%`, `45 s/p = 80.1%/97.7%`, `100% <= -10 dB`, `Rozanov = 9.19%` (`2.50x` lower efficiency).
+  - `jaumann_3sheet` (`5.28 kg/m^2`): `0 deg = 58.6%`, `45 s/p = 73.2%/55.6%`, `0% <= -10 dB`, `Rozanov = 8.05%`.
+- **Fabrication, Weather, Ablation, Curie & Adhesive Robustness:**
+  - Tolerance audit (`0 deg`): `nominal 97.17%`, `eroded 96.78%`, `dilated 96.30%`, `mat -10% 96.38%`, `mat +10% 97.54%` (all 35 angle/variant combinations `>= 94.6%`).
+  - Front ablation (`0 -> 3` cells = `-2.5 mm`): `0 deg = 97.2% -> 97.5%`, `45 s = 96.8% -> 90.5%`, `45 p = 98.7% -> 99.0%`.
+  - Weather contamination (`0 deg / 45 s / 45 p`): dry dust `95.5 / 96.5 / 97.8%`, fresh rain `85.0 / 79.5 / 91.5%`, mud+soot `89.5 / 87.7 / 94.3%`, seawater film `80.3 / 69.6 / 88.0%`.
+  - Dual-Curie sweep: because Plies 2-3 use high-Curie `CIP_Silicone` (`770 C`) and Ply 1 uses only `11%` fill `NiZn_Ferrite`, magnetic absorption stays `>= 95%` even when soaked past `200 C` (where uniform ferrite collapses to `22%`).
+  - 6-Adhesive process & shear audit on `Al 7075-T6`: `RTV Silicone` (`SF = 785x`), `Polysulfide` (`SF = 504x`), and `Toughened Epoxy` (`SF = 14.0x`) `PASS`; `BMI Structural` (`190 C`), `Active Ti Braze` (`780 C`), and `Co-Sintered C/SiC` (`1350 C`) are cleanly flagged `PROC_FAIL`.
+- **Graphs saved:** `graphs/v11_subsonic/v11.1.1_3d_al7075_silicone/` (13 PNGs: `01`, `02a`, `02b`, `02c`, `02d`, `03`–`10`).
+
+### Next Planned Steps
+1. Complete the remaining 2D `v10` flight-regime baselines (`v10.2.1` Transonic, `v10.3.1` Supersonic, `v10.4.1` Hypersonic) with the updated process-temperature adhesive qualification.
+2. Run the corresponding 3D `v11` counterparts (`v11.2.1` Transonic, `v11.3.1` Supersonic, `v11.4.1` Hypersonic) with full 3D visual packs and cross-regime Pareto comparisons.

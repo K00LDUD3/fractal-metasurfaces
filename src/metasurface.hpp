@@ -53,8 +53,9 @@ struct RunConfig {
     CoreMatrixSpec core     = porous_sio2_core(); ///< Study 3: void-free structural core filler matrix
     double carrier_f0       = 6.5;              ///< Study 3: dimensionless carrier frequency f0 * L / c
     double rad_emissivity   = 0.0;              ///< Study 3: surface radiative cooling emissivity (>0 for high-Mach)
-    bool run_benchmarks     = true;             ///< Study 3: run in-solver baseline & Rozanov benchmark suite
-    double ref_freq_ghz     = 10.0;             ///< Study 3: reference center frequency (GHz) for physical mm & kg/m^2
+    bool run_benchmarks     = true;             ///< Study 3/4: run in-solver baseline & Rozanov benchmark suite
+    bool dielectric_front_skin = false;         ///< Study 4: restrict front skin layer (Layer 0) to low-index dielectric fairings
+    double ref_freq_ghz     = 10.0;             ///< Study 3/4: reference center frequency (GHz) for physical mm & kg/m^2
     size_t epochs           = 60;
     size_t steps            = 420;
     size_t segment_steps    = 14;
@@ -4584,7 +4585,9 @@ template <ex::FieldBackend B>
                 const double tau_mpa   = g_eff_mpa * (d_cte * dt_cyc * 1e-6) * kLag;
                 const double sf        = adh.tau_allow_mpa / std::max(1e-6, tau_mpa);
                 const char *status     = "PASS";
-                if (t_margin < 0.0)
+                if (adh.t_process_c > active_sub.t_proc_max_c)
+                    status = "PROC_FAIL";
+                else if (t_margin < 0.0)
                     status = "THERMAL_FAIL";
                 else if (sf < 1.0)
                     status = "BOND_FAIL";
