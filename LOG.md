@@ -586,3 +586,86 @@ Following the `v10.1.1` 2D subsonic baseline, two major structural upgrades were
 ### Next Planned Steps
 1. Complete the remaining 2D `v10` flight-regime baselines (`v10.2.1` Transonic, `v10.3.1` Supersonic, `v10.4.1` Hypersonic) with the updated process-temperature adhesive qualification.
 2. Run the corresponding 3D `v11` counterparts (`v11.2.1` Transonic, `v11.3.1` Supersonic, `v11.4.1` Hypersonic) with full 3D visual packs and cross-regime Pareto comparisons.
+
+
+---
+
+## Entry 13 — v11.3.1: 3D Supersonic All-Ceramic Coating (Track .3, Ti-6Al-4V + Active Ti Braze, Zero Air Pockets) & v11.1.1 Plot Restore
+
+### Engineering Motivation & Issues Fixed
+1. **Restoring `v11.1.1` `01` / `04` plots:** Running `--epochs 0` to replay `study4_amplitude_audit.csv` in Entry 12 had opened `study4_convergence.csv` and `study4_layer_history.csv` with `std::ios::trunc` before the early return, leaving `01_study4_convergence.png` and `04_study4_layer_evolution.png` blank. Moved the `--epochs 0` early-return path ahead of CSV truncation in `src/metasurface3d.hpp`, added empty-CSV guards in `scripts/plot_results_3d.py`, and re-ran deterministic `v11.1.1` (`97.17%` broadband, `18.53 kg/m^2`, `22.97%` Rozanov — bit-for-bit identical) to restore full `01`/`04` plots alongside firmer solid-core cutaway rendering (`alpha = 0.38`) showing zero air pockets.
+2. **Attached thermal-ceiling gradient for material softmax (`src/metasurface3d.hpp`):** An initial supersonic test (`0.72 lambda_0`) revealed that `eval_thermal_viol_loss` had only been invoked against detached `w_l_det`, starving `mat_logits` of `T > T_max` gradients (allowing `300 C` `Quartz_Polyimide` on Layer 0 at `340 C`). Wiring `eval_thermal_viol_loss(dr::detach(rho), T_aero, w_a)` directly into Step 4's attached regularization loss (with `rho` detached so thermal ceiling penalties select compliant ceramics without collapsing solid geometry) immediately locked Layer 0 onto `1200 C` `Porous_Si3N4` with `0.0 C` thermal violation.
+3. **Adaptive 5-voxel-per-ply 3D resolution & radiative-cooling adjoint (`src/metasurface3d.hpp`):** For thicker non-magnetic all-ceramic envelopes (`d > 0.78 lambda_0`), Study 4 automatically switches to `5` voxels/ply (`25` coating cells across `5` plies, `29.4` voxels/`lambda_0`, subwavelength pitch `0.544 lambda_0`) and propagates the converged Stefan-Boltzmann radiative cooling coefficient `h_rad` directly into the steady-state 3D thermal IFT adjoint.
+
+### Command & Configuration (`v11.3.1` Supersonic Track .3)
+```bash
+./build/sandbox/initiatives/fractal-metasurfaces/fractal_metasurfaces \
+  --study 4 --profile supersonic --version-tag v11.3.1 --dielectric-front-skin \
+  --coat-min 0.40 --coat-max 0.57 --f0 5.0 --epochs 42 \
+  --out sandbox/initiatives/fractal-metasurfaces/outputs/v11_supersonic/v11.3.1_3d_ti64_tibraze
+```
+- **Grid & Dimensions:** `65 x 16 x 16` (`16,640` voxels, `coat = 25 x 16 x 16 = 5 plies x 5 vox`, `f0 = 3.264`, `steps = 560 = 9.14 T0`), `d = 0.850 lambda_0 = 25.48 mm @ 10 GHz` (`2.30x` thinner than `v9` 2D's `58.5 mm`), isotropic pitch `Py = Pz = 0.544 lambda_0 = 16.31 mm` (zero grating lobes across `0.5-1.5 f0` and `0-45 deg`).
+- **Envelope & Void-Free Construction:** `Ti-6Al-4V` backing + `0.12 mm` conductive hermetic `Active Ti Braze`, `100%` solid void-free sintered `Porous_SiO2_Core` (`T_max = 950 C`, zero air pockets), `T_rec = 432 C`, `T_back = 210 C`, radiative cooling `eps = 0.80`, joint 12-branch 3D optimization (broadband `0 deg`, `30/45 deg` `s/p` across `phi = 0, 45 deg`, eroded/dilated, 2-cell ablation, rain film, and stratospheric collisional Drude plasma sheath `fp/f0 = 0.35`).
+
+### Results (`v11.3.1` Discrete Snapped 3D Supersonic Coating)
+- **Discovered All-Ceramic Stack (`59.8%` fill, `43.32 kg/m^2 @ 10 GHz`, `52.1%` lighter than `v9`):**
+  - `Ply 0 (0.0-5.1 mm)`: `Porous_Si3N4` (`20.0%` fill = `1.02 mm` flush `1200 C` ceramic skin over `4.08 mm` solid `Porous_SiO2_Core` standoff, `T_pk = 346.4 C`)
+  - `Plies 1-4 (5.1-25.5 mm)`: Monolithic sintered `SiC_CMC` (`1350 C`, graded `25% -> 63% -> 91% -> 100%` fill = rounded 3D ceramic dome-towers rising cleanly from a solid `SiC_CMC` baseplate, `T_pk = 290.9 -> 217.9 C`)
+- **3D Broadband, Oblique & Full-Hemisphere Isotropy:**
+  - `0 deg` 3:1 broadband: **`90.60%`** (`|s - p| = 0.000000e+00`, `S11_min = -29.81 dB`, `S11_mean = -13.14 dB`, `67.8% <= -10 dB`).
+  - `15 deg`: `s = 93.0-93.2%`, `p = 93.7-93.8%`.
+  - `30 deg`: `s = 91.9-92.4%`, `p = 93.4-94.2%`.
+  - `45 deg`: `s = 88.4-88.7%`, `p = 90.8-93.3%` (`+22.3` to `+26.9` pts above `v9` 2D's `66.4%` at 45 deg!).
+  - `55 deg` (unseen): `s = 87.3-89.4%`, `p = 85.0-91.0%`.
+- **In-Solver 3D Same-Thickness (`0.85 lambda_0 = 25.48 mm`) Benchmark & Rozanov Efficiency (`mu_s = 1.0`):**
+  - `v11.3.1 optimized_3d` (`43.3 kg/m^2`): `0 deg = 90.6%`, `45 s/p = 88.7%/90.8%`, `67.8% <= -10 dB`, **`Rozanov = 11.35%`** (`2.2x` higher than `v9`).
+  - `flat_planar_cascade` (`43.3 kg/m^2`, no 3D domes): `0 deg = 80.1%`, `45 s/p = 76.9%/83.9%`, `0% <= -10 dB`, `Rozanov = 7.34%`.
+  - `dallenbach_uniform` (`63.7 kg/m^2`, solid `SiC_CMC`, `1.47x` heavier): `0 deg = 81.5%`, `45 s/p = 59.0%/90.9%`, `20.3% <= -10 dB`, `Rozanov = 7.80%`.
+  - `jaumann_3sheet` (`15.3 kg/m^2`): `0 deg = 51.9%`, `45 s/p = 60.1%/59.3%`, `0% <= -10 dB`, `Rozanov = 3.78%`.
+- **Thermal, Curie, High-Power, Ablation, Plasma & Joining Audits:**
+  - `0.0 C` thermal violation (`T_pk = 346.4 C` under radiative cooling, flat `90.6% / 88.7% / 90.8%` from `25 -> 1150 C` with zero magnetic Curie cliff!).
+  - High-power `1x -> 30x E` (`900x` power): flat `90.6%`, `T_pk = 346.4 -> 349.6 C` (`+3.2 C`).
+  - Front ablation (`0 -> 3` cells = `-3.1 mm`): `0 deg = 90.6% -> 91.3%`, `45 p = 90.8% -> 91.7%`, `45 s = 88.7% -> 86.1%`.
+  - Stratospheric Drude plasma (`fp/f0 = 0.0 -> 0.8`): `90.6% -> 86.6%` (collisional 25 km), `82.1%` (rarefied 42 km).
+  - Joining audit on `Ti-6Al-4V` (`210 C` backplate): `Active Ti Braze` (`Tmax = 500 C`, `SF = 1.9x`) and `BMI Structural` (`Tmax = 245 C`, `SF = 7.1x`) `PASS`; `RTV Silicone`, `Polysulfide`, `Toughened Epoxy` `THERMAL_FAIL`; `Co-Sintered C/SiC` (`1350 C` process) `PROC_FAIL`.
+- **Graphs saved:** `graphs/v11_supersonic/v11.3.1_3d_ti64_tibraze/` (13 PNGs) and refreshed `graphs/v11_subsonic/v11.1.1_3d_al7075_silicone/` (`01`/`04` restored).
+
+---
+
+## Entry 14 — v11.4.1: 3D Hypersonic All-Ceramic Coating (Track .4, Metallized C/SiC + Co-Sintered C/SiC, Zero Air Pockets, 1150 C Envelope)
+
+### Engineering Motivation & Optimization Fix
+On the first hypersonic attempt (`T_rec = 1150 C`), early uniform material mixing (`tau = 2.0`) caused large `NiZn_Ferrite`/`Quartz_Polyimide` ceiling penalties (`loss = 6.96`) whose gradient w.r.t. density `rho` initially crushed solid fill down to `25%` before low-temperature materials purged (`70.6%` absorption). Detaching `rho` inside both `term_loss` and Step 4's `th_mat_pen` ensured thermal ceiling penalties act purely on material selection and temperature (never deleting the ceramic domes), immediately unlocking full convergence.
+
+### Command & Configuration (`v11.4.1` Hypersonic Track .4)
+```bash
+./build/sandbox/initiatives/fractal-metasurfaces/fractal_metasurfaces \
+  --study 4 --profile hypersonic --version-tag v11.4.1 --dielectric-front-skin \
+  --coat-min 0.40 --coat-max 0.59 --f0 5.0 --epochs 42 \
+  --out sandbox/initiatives/fractal-metasurfaces/outputs/v11_hypersonic/v11.4.1_3d_csic_cosinter
+```
+- **Grid & Dimensions:** `65 x 16 x 16` (`16,640` voxels, `coat = 25 x 16 x 16 = 5 plies x 5 vox`, `f0 = 3.648`, `steps = 560 = 10.21 T0`), `d = 0.950 lambda_0 = 28.48 mm @ 10 GHz` (`2.05x` thinner than `v9`), isotropic pitch `Py = Pz = 0.608 lambda_0 = 18.23 mm`.
+- **Envelope & Void-Free Construction:** `Metallized C/SiC` backing (`CTE = 3.0 ppm/K`, `T_max = 1200 C`) + `0.12 mm` `Co-Sintered C/SiC` hermetic ceramic joint (`T_max = 1100 C`), `100%` solid void-free sintered refractory `Porous_Al2O3_Core` (`T_max = 1550 C`, zero air pockets), `T_rec = 1150 C`, `T_back = 360 C`, radiative cooling `eps = 0.85`, joint 12-branch 3D optimization (broadband, oblique dual-pol/dual-azimuth, tolerances, 2-cell ablation, rain, plasma sheath).
+
+### Results (`v11.4.1` Discrete Snapped 3D Hypersonic Coating)
+- **Discovered Refractory Ceramic Stack (`60.5%` fill, `disc = 0.9996`, `gray = 0.054`, `48.97 kg/m^2 @ 10 GHz`, `45.8%` lighter than `v9`):**
+  - `Ply 0 (0.0-5.7 mm)`: `Porous_Si3N4` (`20.0%` fill = `1.14 mm` flush `1200 C` ceramic skin over `4.56 mm` solid `Porous_Al2O3_Core` standoff, `T_pk = 501.6 C` under radiative cooling, `0.0 C` violation!)
+  - `Plies 1-4 (5.7-28.5 mm)`: Monolithic co-sintered `SiC_CMC` (`1350 C`, graded `31% -> 62% -> 89% -> 100%` fill = 3D refractory ceramic dome-towers rising from a solid `SiC_CMC` baseplate, `T_pk = 447.6 -> 371.2 C`, `open_edges = 0`).
+- **3D Broadband, Oblique & Full-Hemisphere Isotropy:**
+  - `0 deg` 3:1 broadband: **`92.39%`** (`|s - p| = 0.000000e+00`, triple deep notches `-29 / -27 / -36.35 dB`, `S11_mean = -14.54 dB`, **`78.0% <= -10 dB`**).
+  - `15 deg`: `s = 94.3-94.8%`, `p = 95.4-95.5%`.
+  - `30 deg`: `s = 92.4-92.9%`, `p = 93.9-95.6%`.
+  - `45 deg`: `s = 88.6-90.8%`, `p = 92.1-93.1%` (`+22.2` to `+26.7` pts above `v9` 2D's `66.4%` at 45 deg!).
+  - `55 deg` (unseen): `s = 78.6-82.5%`, `p = 88.4-94.3%`.
+- **In-Solver 3D Same-Thickness (`0.95 lambda_0 = 28.48 mm`) Benchmark & Rozanov Efficiency (`mu_s = 1.0`):**
+  - `v11.4.1 optimized_3d` (`49.0 kg/m^2`): `0 deg = 92.4%`, `45 s/p = 88.6%/92.1%`, `78.0% <= -10 dB`, **`Rozanov = 11.49%`** (`2.25x` higher than `v9`).
+  - `flat_planar_cascade` (`49.0 kg/m^2`, no 3D domes): `0 deg = 79.9%`, `45 s/p = 76.0%/82.3%`, `3.4% <= -10 dB`, `Rozanov = 6.64%` (`1.73x` worse).
+  - `dallenbach_uniform` (`71.2 kg/m^2`, solid `SiC_CMC`, `1.45x` heavier): `0 deg = 82.0%`, `45 s/p = 60.2%/91.1%`, `25.4% <= -10 dB`, `Rozanov = 7.39%` (`+28.4` pts worse at 45 deg s-pol).
+  - `jaumann_3sheet` (`22.8 kg/m^2`): `0 deg = 47.2%`, `45 s/p = 54.7%/52.6%`, `0% <= -10 dB`, `Rozanov = 3.19%` (`3.60x` worse).
+- **Thermal, High-Power, Ablation, Plasma & Joining Audits:**
+  - `0.0 C` thermal violation (`T_pk = 501.6 C` vs `1200-1550 C` ceramic ceilings; flat `92.4% / 88.6% / 92.1%` across `25 -> 1150 C`, zero magnetic Curie cliff).
+  - Tolerances (`0 deg`): `nominal 92.4%`, `eroded 90.9%`, `dilated 92.6%`, `mat -10% 91.2%`, `mat +10% 93.3%`.
+  - High-power `1x -> 30x E` (`900x` power): flat `92.4%`, `T_pk = 501.6 -> 507.9 C` (`+6.3 C`).
+  - Front ablation (`0 -> 3` cells = `-3.4 mm`): `0 deg = 92.4% -> 92.8%`, `45 p = 92.1% -> 92.7%`, `45 s = 88.6% -> 85.8%`.
+  - Substrate & joining qualification (Mach 4.8, 42 km, `320-360 C` backplate): `Al 7075-T6` `THERMAL_FAIL`, `Inconel 718` `BOND_FAIL` (`SF = 0.6x`), `Ti-6Al-4V` `MARGINAL` (`SF = 1.2x`), and **`Metallized C/SiC` `PASS` (`SF = 4.0x`)**; among all 6 adhesives, all 4 polymers `THERMAL_FAIL` while `Active Ti Braze` (`SF = 3.8x`, `Tmax = 500 C`) and **`Co-Sintered C/SiC` (`SF = 3.5x`, `Tmax = 1100 C`, `+739 C` margin)** `PASS`.
+- **Graphs saved:** `graphs/v11_hypersonic/v11.4.1_3d_csic_cosinter/` (13 PNGs: `01`, `02a`, `02b`, `02c`, `02d`, `03`–`10`).

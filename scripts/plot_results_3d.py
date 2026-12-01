@@ -451,7 +451,7 @@ def plot_02a_layer_topdown_blueprint(study_dir: Path, out_dir: Path, meta: dict)
             mid_rn = rn_2x2[:, :, c0]
             mid_re = re_2x2[:, :, c0]
             mid_rd = rd_2x2[:, :, c0]
-            slice_note = f"outer face @ {0.5*vox_mm:.2f} mm\n(solid {vox_mm:.2f}mm skin + {(cpl-1)*vox_mm:.2f}mm foam)"
+            slice_note = f"outer face @ {0.5*vox_mm:.2f} mm\n(solid {vox_mm:.2f}mm skin + {(cpl-1)*vox_mm:.2f}mm core)"
         else:
             slice_note = f"mid-plane @ {0.5*(x0_mm + x1_mm):.1f} mm"
 
@@ -572,11 +572,11 @@ def plot_02b_3d_cutaway_and_exploded(study_dir: Path, out_dir: Path, meta: dict)
         cent = V_vis[faces].mean(axis=1)  # (M, 3) -> (X=y, Y=z, Z=up)
 
         if gname.startswith("core_"):
-            # Remove front-facing quarter of syntactic foam; render rest as subtle translucent glass matrix!
+            # Remove front-facing quarter of solid core matrix; render rest as frosted solid translucent matrix (zero air pockets)
             keep = ~((cent[:, 0] < cut_y) & (cent[:, 1] < cut_z))
             cut_items.append({
                 "name": gname, "verts": V_vis, "faces": faces[keep],
-                "color": kd, "ks": 0.12, "ns": 25.0, "alpha": 0.26, "cull_back": False,
+                "color": kd, "ks": 0.14, "ns": 28.0, "alpha": 0.38, "cull_back": False,
             })
         elif gname.startswith("ply0_"):
             # Quarter-cutaway on the outer aerodynamic fairing so you peer straight into the buried 3D domes!
@@ -619,7 +619,7 @@ def plot_02b_3d_cutaway_and_exploded(study_dir: Path, out_dir: Path, meta: dict)
         pk = [k for k in G_raw.keys() if k.startswith(f"ply{l}_")]
         tier_order.extend(pk)
 
-    z_gap = 7.4  # mm vertical separation between exploded tiers
+    z_gap = 7.4 if n_layers <= 4 else 8.8  # mm vertical separation scaled cleanly for 4-ply or 5-ply stacks
     exp_items = []
     tier_centers: list[tuple[str, np.ndarray, tuple[float, float, float]]] = []
     for ti, gname in enumerate(tier_order):
@@ -653,8 +653,8 @@ def plot_02b_3d_cutaway_and_exploded(study_dir: Path, out_dir: Path, meta: dict)
     ax.axis("off")
     ax.set_title(
         f"Assembled 2x2 Array — Tiered Quarter-Cutaway\n"
-        f"(outer fairing & foam cut back to expose nested 3D domes; translucent {core_name})",
-        fontsize=10.3, fontweight="bold", pad=10
+        f"(void-free solid {core_name} filler — zero air pockets — cut back to expose 3D domes)",
+        fontsize=10.1, fontweight="bold", pad=10
     )
 
     # Draw incoming RF wave arrow on top of cutaway
@@ -681,9 +681,9 @@ def plot_02b_3d_cutaway_and_exploded(study_dir: Path, out_dir: Path, meta: dict)
     ax.imshow(img_exp)
     ax.axis("off")
     ax.set_title(
-        f"Exploded Ply-by-Ply 3D Stack  (Foam core hidden for unobstructed geometry view)\n"
+        f"Exploded Ply-by-Ply 3D Stack  (Solid {core_name} filler hidden to show embedded domes)\n"
         f"({n_layers} patterned plies + {adh_label} bondline + {sub_name} backing plate)",
-        fontsize=10.3, fontweight="bold", pad=10
+        fontsize=10.1, fontweight="bold", pad=10
     )
 
     # Corner vertical alignment rails connecting bottom plate to top fairing
@@ -694,6 +694,18 @@ def plot_02b_3d_cutaway_and_exploded(study_dir: Path, out_dir: Path, meta: dict)
         pt = proj_exp(np.array([cx_r, cy_r, z_top_e]))[0]
         ax.plot([pb[0], pt[0]], [pb[1], pt[1]], color="#64748b", lw=0.8, ls=":", alpha=0.55)
 
+    # Compute physical bondline thickness in mm from active adhesive in study4_bondline_audit.csv
+    bond_mm_str = "~0.45mm"
+    bond_fp = study_dir / "study4_bondline_audit.csv"
+    if bond_fp.exists():
+        bdf_m = pd.read_csv(bond_fp)
+        aid = str(meta.get("adhesive_id", ""))
+        row_b = bdf_m[bdf_m["adhesive_id"] == aid]
+        if not row_b.empty:
+            lam0_mm_ref = 299.792458 / max(0.1, float(meta.get("ref_freq_ghz", 10.0)))
+            b_mm = float(row_b["thick_lam0"].iloc[0]) * lam0_mm_ref
+            bond_mm_str = f"~{b_mm:.2f}mm"
+
     # Clean tier callout badges along right side
     ply_mm = d_mm / float(n_layers)
     for gname, anchor_w, col in tier_centers:
@@ -701,7 +713,7 @@ def plot_02b_3d_cutaway_and_exploded(study_dir: Path, out_dir: Path, meta: dict)
         if gname == "metal_backplate":
             lbl = f"PEC Backplate: {sub_name}"
         elif gname.startswith("bond_"):
-            lbl = f"Bondline (~0.45mm): {adh_label}"
+            lbl = f"Bondline ({bond_mm_str}): {adh_label}"
         elif gname.startswith("ply"):
             li = int(gname[3])
             row = ldf.iloc[li]
@@ -836,7 +848,9 @@ def plot_02c_3d_slices_and_fields(study_dir: Path, out_dir: Path, meta: dict) ->
     cb.set_label("internal dome height above PEC (mm)", fontsize=7.6)
     ax.set_xlabel("y (mm) [2x2 array]")
     ax.set_ylabel("z (mm)")
-    ax.set_title("3D Internal Absorber Dome Elevation Map\n(height of Plies 1-3 rising from PEC)", fontsize=9.0, fontweight="bold")
+    n_lay_m = int(meta.get("n_layers", 4))
+    ax.set_title(f"3D Internal Absorber Dome Elevation Map\n(height of Plies 1-{n_lay_m - 1} rising from PEC)",
+                 fontsize=9.0, fontweight="bold")
 
     # Row 1: Full 3D Vector |E|_rms (0 deg, 45 deg phi=0, 45 deg phi=45) and 3D Physical Temperature on xy_center
     xs, ts, rn_c = get_slice_2d("xy_center", "rho_nominal", tile2=True)
@@ -1011,59 +1025,60 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
     conv_fp = study_dir / "study4_convergence.csv"
     if conv_fp.exists():
         cdf = pd.read_csv(conv_fp)
-        fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.4), constrained_layout=True)
+        if len(cdf) > 0:
+            fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.4), constrained_layout=True)
 
-        ax = axes[0, 0]
-        ax.plot(cdf["epoch"], cdf["total_loss"], lw=2.0, label="total loss")
-        ax.plot(cdf["epoch"], cdf["phys_loss"], lw=1.6, ls="--", label="physics loss")
-        ax.plot(cdf["epoch"], cdf["L_eroded"], ls=":", alpha=0.85, label="eroded (0 deg)")
-        ax.plot(cdf["epoch"], cdf["L_dilated"], ls="-.", alpha=0.85, label="dilated (0 deg)")
-        ax.set_xlabel("epoch")
-        ax.set_ylabel("loss")
-        ax.set_title(f"{ver_tag} 3D objective & fabrication triplet")
-        ax.legend(frameon=False, fontsize=8.5)
+            ax = axes[0, 0]
+            ax.plot(cdf["epoch"], cdf["total_loss"], lw=2.0, label="total loss")
+            ax.plot(cdf["epoch"], cdf["phys_loss"], lw=1.6, ls="--", label="physics loss")
+            ax.plot(cdf["epoch"], cdf["L_eroded"], ls=":", alpha=0.85, label="eroded (0 deg)")
+            ax.plot(cdf["epoch"], cdf["L_dilated"], ls="-.", alpha=0.85, label="dilated (0 deg)")
+            ax.set_xlabel("epoch")
+            ax.set_ylabel("loss")
+            ax.set_title(f"{ver_tag} 3D objective & fabrication triplet")
+            ax.legend(frameon=False, fontsize=8.5)
 
-        ax = axes[0, 1]
-        for col, lab, ls in [
-            ("A_0", "0 deg broadband (s=p)", "-"),
-            ("A_30s", "30 deg s-pol", "--"),
-            ("A_30p", "30 deg p-pol", "-."),
-            ("A_45s_p0", "45 deg phi=0 s-pol", ":"),
-            ("A_45p_p0", "45 deg phi=0 p-pol", "--"),
-            ("A_45s_p45", "45 deg phi=45 s-pol", "-."),
-            ("A_45p_p45", "45 deg phi=45 p-pol", ":"),
-        ]:
-            if col in cdf.columns:
-                ax.plot(cdf["epoch"], cdf[col] * 100.0, ls=ls, lw=1.6, label=lab)
-        ax.axhline(90.0, color="#64748b", lw=0.9, ls="--", alpha=0.6)
-        ax.set_xlabel("epoch")
-        ax.set_ylabel("3D absorption A (%)")
-        ax.set_ylim(20.0, 102.0)
-        ax.set_title("3D multi-angle, dual-pol & azimuthal absorption")
-        ax.legend(frameon=False, fontsize=7.6, ncol=2, loc="lower right")
+            ax = axes[0, 1]
+            for col, lab, ls in [
+                ("A_0", "0 deg broadband (s=p)", "-"),
+                ("A_30s", "30 deg s-pol", "--"),
+                ("A_30p", "30 deg p-pol", "-."),
+                ("A_45s_p0", "45 deg phi=0 s-pol", ":"),
+                ("A_45p_p0", "45 deg phi=0 p-pol", "--"),
+                ("A_45s_p45", "45 deg phi=45 s-pol", "-."),
+                ("A_45p_p45", "45 deg phi=45 p-pol", ":"),
+            ]:
+                if col in cdf.columns:
+                    ax.plot(cdf["epoch"], cdf[col] * 100.0, ls=ls, lw=1.6, label=lab)
+            ax.axhline(90.0, color="#64748b", lw=0.9, ls="--", alpha=0.6)
+            ax.set_xlabel("epoch")
+            ax.set_ylabel("3D absorption A (%)")
+            ax.set_ylim(20.0, 102.0)
+            ax.set_title("3D multi-angle, dual-pol & azimuthal absorption")
+            ax.legend(frameon=False, fontsize=7.6, ncol=2, loc="lower right")
 
-        ax = axes[1, 0]
-        ax.plot(cdf["epoch"], cdf["vol_frac"], lw=1.8, label="solid fill fraction")
-        ax.plot(cdf["epoch"], cdf["grayness"], ls="--", lw=1.7, label="3D grayness")
-        ax.plot(cdf["epoch"], cdf["discreteness"], ls="-.", lw=1.8, label="material discreteness")
-        ax.set_xlabel("epoch")
-        ax.set_ylabel("fraction")
-        ax.set_ylim(0.0, 1.05)
-        ax.set_title("3D binarization & layer material convergence")
-        ax.legend(frameon=False, fontsize=8.4)
+            ax = axes[1, 0]
+            ax.plot(cdf["epoch"], cdf["vol_frac"], lw=1.8, label="solid fill fraction")
+            ax.plot(cdf["epoch"], cdf["grayness"], ls="--", lw=1.7, label="3D grayness")
+            ax.plot(cdf["epoch"], cdf["discreteness"], ls="-.", lw=1.8, label="material discreteness")
+            ax.set_xlabel("epoch")
+            ax.set_ylabel("fraction")
+            ax.set_ylim(0.0, 1.05)
+            ax.set_title("3D binarization & layer material convergence")
+            ax.legend(frameon=False, fontsize=8.4)
 
-        ax = axes[1, 1]
-        l1, = ax.plot(cdf["epoch"], cdf["areal_mass"] * d_mm, lw=1.9, color="#2563eb", label="areal mass (kg/m^2)")
-        ax2 = ax.twinx()
-        l2, = ax2.plot(cdf["epoch"], cdf["peak_temp"], ls="--", lw=1.8, color="#dc2626", label="peak T (deg C)")
-        ax.set_xlabel("epoch")
-        ax.set_ylabel("areal mass (kg/m^2 @ 10 GHz)", color="#2563eb")
-        ax2.set_ylabel("peak physical temp (deg C)", color="#dc2626")
-        ax.set_title("Areal mass & coupled 3D thermal trajectory")
-        ax.legend([l1, l2], ["areal mass (kg/m^2)", "peak T (deg C)"], frameon=False, fontsize=8.4)
+            ax = axes[1, 1]
+            l1, = ax.plot(cdf["epoch"], cdf["areal_mass"] * d_mm, lw=1.9, color="#2563eb", label="areal mass (kg/m^2)")
+            ax2 = ax.twinx()
+            l2, = ax2.plot(cdf["epoch"], cdf["peak_temp"], ls="--", lw=1.8, color="#dc2626", label="peak T (deg C)")
+            ax.set_xlabel("epoch")
+            ax.set_ylabel("areal mass (kg/m^2 @ 10 GHz)", color="#2563eb")
+            ax2.set_ylabel("peak physical temp (deg C)", color="#dc2626")
+            ax.set_title("Areal mass & coupled 3D thermal trajectory")
+            ax.legend([l1, l2], ["areal mass (kg/m^2)", "peak T (deg C)"], frameon=False, fontsize=8.4)
 
-        fig.savefig(out_dir / "01_study4_convergence.png", dpi=180)
-        plt.close(fig)
+            fig.savefig(out_dir / "01_study4_convergence.png", dpi=180)
+            plt.close(fig)
 
     # --- 03: Broadband S11(f) + 3D Tolerance Audit ---
     s11_fp = study_dir / "study4_s11_probes.csv"
@@ -1129,27 +1144,28 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
     if h_fp.exists() and l_fp.exists():
         hdf = pd.read_csv(h_fp)
         ldf = pd.read_csv(l_fp).sort_values("layer")
-        n_layers = len(ldf)
-        p_cols = [c for c in hdf.columns if c.startswith("p_")]
-        _, cat_cols = parse_catalog_colors(meta)
+        if len(hdf) > 0:
+            n_layers = len(ldf)
+            p_cols = [c for c in hdf.columns if c.startswith("p_")]
+            _, cat_cols = parse_catalog_colors(meta)
 
-        fig, axes = plt.subplots(1, n_layers, figsize=(4.0 * n_layers, 4.2), constrained_layout=True, sharey=True)
-        for l in range(n_layers):
-            ax = axes[l]
-            sub = hdf[hdf["layer"] == l].sort_values("epoch")
-            for k, pc in enumerate(p_cols):
-                ax.plot(sub["epoch"], sub[pc], lw=1.9, color=cat_cols[k % len(cat_cols)], label=pc[2:])
-            win_m = str(ldf.iloc[l]["material"])
-            ax.set_title(f"Ply {l} -> {win_m}\n(fill {ldf.iloc[l]['fill_frac']*100:.0f}%, Tpk {ldf.iloc[l]['peak_temp_c']:.1f}C)",
-                         fontsize=8.8, fontweight="bold")
-            ax.set_xlabel("epoch")
-            if l == 0:
-                ax.set_ylabel("softmax selection weight")
-            ax.set_ylim(-0.03, 1.06)
-        axes[-1].legend(frameon=False, fontsize=7.6, loc="center right")
-        fig.suptitle(f"{ver_tag} Layer-Locked Material Softmax Annealing Trajectory", fontsize=11.0, fontweight="bold")
-        fig.savefig(out_dir / "04_study4_layer_evolution.png", dpi=180)
-        plt.close(fig)
+            fig, axes = plt.subplots(1, n_layers, figsize=(3.7 * n_layers, 4.2), constrained_layout=True, sharey=True)
+            for l in range(n_layers):
+                ax = axes[l]
+                sub = hdf[hdf["layer"] == l].sort_values("epoch")
+                for k, pc in enumerate(p_cols):
+                    ax.plot(sub["epoch"], sub[pc], lw=1.9, color=cat_cols[k % len(cat_cols)], label=pc[2:])
+                win_m = str(ldf.iloc[l]["material"])
+                ax.set_title(f"Ply {l} -> {win_m}\n(fill {ldf.iloc[l]['fill_frac']*100:.0f}%, Tpk {ldf.iloc[l]['peak_temp_c']:.1f}C)",
+                             fontsize=8.6, fontweight="bold")
+                ax.set_xlabel("epoch")
+                if l == 0:
+                    ax.set_ylabel("softmax selection weight")
+                ax.set_ylim(-0.03, 1.06)
+            axes[-1].legend(frameon=False, fontsize=7.4, loc="center right")
+            fig.suptitle(f"{ver_tag} Layer-Locked Material Softmax Annealing Trajectory", fontsize=11.0, fontweight="bold")
+            fig.savefig(out_dir / "04_study4_layer_evolution.png", dpi=180)
+            plt.close(fig)
 
     # --- 05: Curie Thermal Sweep ---
     th_fp = study_dir / "study4_thermal_sweep.csv"
@@ -1171,7 +1187,8 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
         ax.set_xlabel("uniform soak temperature (deg C)")
         ax.set_ylabel("3D broadband absorption (%)")
         ax.set_ylim(20.0, 103.0)
-        ax.set_title(f"{ver_tag} Dual-Curie Magnetic Thermal Sweep (25 -> 650 C)")
+        t_max_sw = int(round(float(df["t_soak_c"].max())))
+        ax.set_title(f"{ver_tag} High-Temperature & Curie Stability Sweep (25 -> {t_max_sw} C)")
         ax.legend(frameon=False, fontsize=8.2, loc="lower left", ncol=2)
         fig.savefig(out_dir / "05_study4_curie_thermal_sweep.png", dpi=180)
         plt.close(fig)
@@ -1200,8 +1217,10 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
         fig, axes = plt.subplots(1, 2, figsize=(14.4, 4.8), constrained_layout=True)
 
         ax = axes[0]
+        coat_nx_m = int(meta.get("coat_nx", 16))
+        v_mm = d_mm / float(max(1, coat_nx_m))
         ab_ord = ["clean", "abl_1cell", "abl_2cell", "abl_3cell"]
-        ab_lbl = ["Clean\n(0 mm)", "1 cell\n(-0.8mm)", "2 cells\n(-1.6mm)", "3 cells\n(-2.5mm)"]
+        ab_lbl = ["Clean\n(0 mm)", f"1 cell\n(-{v_mm:.1f}mm)", f"2 cells\n(-{2*v_mm:.1f}mm)", f"3 cells\n(-{3*v_mm:.1f}mm)"]
         sub_a = wdf[wdf["category"] == "ablation"]
         piv_a = sub_a.pivot(index="scenario", columns="case", values="absorption").reindex(ab_ord) * 100.0
         piv_a.index = ab_lbl
@@ -1277,8 +1296,12 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
 
         # Panel 3: Right-end PEC substrate compatibility in active regime
         ax = axes[2]
-        reg_key = "subsonic_0km_T35C" if prof_id == "subsonic" else "mach35_25km_T210C"
-        reg_title = "Subsonic 0 km, 35 C" if prof_id == "subsonic" else "Mach 3.5, 210 C"
+        if prof_id == "subsonic":
+            reg_key, reg_title = "subsonic_0km_T35C", "Subsonic 0 km, 35 C"
+        elif prof_id == "hypersonic":
+            reg_key, reg_title = "mach48_42km_T320C", "Mach 4.8, 42 km, 320 C"
+        else:
+            reg_key, reg_title = "mach35_25km_T210C", "Mach 3.5, 25 km, 210 C"
         m_reg = pdf[pdf["regime"] == reg_key].copy()
         metals_ord = ["Al_7075_T6", "Ti_6Al_4V", "Inconel_718", "Metallized_CSiC"]
         m_labels = ["Al 7075-T6\n(23.6ppm, 150C)", "Ti-6Al-4V\n(8.6ppm, 425C)",
@@ -1302,14 +1325,17 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
             ax.plot([i - 0.40, i + 0.40], [allow, allow], color="#0f172a", lw=2.0, ls="--")
             by = min(ymax_p3 - 11.5, max(allow, min(ymax_p3, v_tau), min(ymax_p3, r_tau)) + 2.0)
             bcol = "#dc2626" if "FAIL" in st else ("#d97706" if st == "MARGINAL" else "#15803d")
-            btxt = f"{st}\n(SF={sf:.1f}x)" if sf < 99.0 else f"{st}\n(SF>99x)"
+            if st == "THERMAL_FAIL":
+                btxt = "THERMAL FAIL\n(>150 C)"
+            else:
+                btxt = f"{st}\n(SF={sf:.1f}x)" if sf < 99.0 else f"{st}\n(SF>99x)"
             ax.text(i, by, btxt, ha="center", va="bottom", fontsize=7.1, fontweight="bold", color=bcol)
         ax.plot([], [], color="#0f172a", lw=2.0, ls="--", label="bond shear limit (MPa)")
         ax.set_xticks(xm)
         ax.set_xticklabels(m_labels, fontsize=7.6)
         ax.set_ylabel("Volkersen edge shear stress (MPa)")
         ax.set_ylim(0.0, ymax_p3)
-        ax.set_title(f"Right-end PEC substrate compatibility ({reg_title})")
+        ax.set_title(f"PEC substrate compatibility ({reg_title})")
         ax.legend(frameon=False, fontsize=7.4, loc="upper left")
 
         fig.savefig(out_dir / "08_study4_atmosphere_plasma_pec.png", dpi=180)
@@ -1373,8 +1399,11 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
 
         ax.scatter([1.95], [81.0], marker="s", s=54, color="#f97316", edgecolor="black", lw=0.7, zorder=6,
                    label="v9 2D ceramic (1.95 lam0)")
-        ax.scatter([0.44], [91.5], marker="o", s=58, color="#0ea5e9", edgecolor="black", lw=0.8, zorder=6,
+        ax.scatter([0.44], [91.5], marker="o", s=52, color="#0ea5e9", edgecolor="black", lw=0.8, zorder=6,
                    label="v10.1.1 2D subsonic (0.44 lam0)")
+        if ver_tag != "v11.1.1":
+            ax.scatter([0.44], [100.0], marker="P", s=74, color="#1d4ed8", edgecolor="black", lw=0.8, zorder=6,
+                       label="v11.1.1 3D subsonic (0.44 lam0, 23% Roz.)")
         opt_row = bdf[bdf["method"] == "optimized_3d"].iloc[0]
         ax.scatter([float(opt_row["d_lam0"])], [float(opt_row["pct_band_10db"])],
                    marker="*", s=185, color="#2563eb", edgecolor="black", lw=0.8, zorder=7,
@@ -1437,7 +1466,12 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
         tau = adf["shear_stress_mpa"].to_numpy()
         allow = adf["tau_allow_mpa"].to_numpy()
         cols = ["#16a34a" if st == "PASS" else ("#d97706" if st == "MARGINAL" else "#dc2626") for st in adf["status"]]
-        ax.bar(x, tau, width=0.52, color=cols, alpha=0.88, label="predicted edge shear stress (MPa)")
+        ax.bar(x, tau, width=0.52, color=cols, alpha=0.88)
+        h_leg = [
+            patches.Patch(facecolor="#16a34a", alpha=0.88, label="edge shear (PASS)"),
+            patches.Patch(facecolor="#dc2626", alpha=0.88, label="edge shear (FAIL)"),
+            plt.Line2D([0], [0], color="#0f172a", lw=2.0, ls="--", label="allowable bond shear limit (MPa)"),
+        ]
         ymax_b = max(65.0, float(np.max(np.maximum(tau, allow))) * 1.38)
         for i in range(len(adf)):
             ax.plot([i - 0.34, i + 0.34], [allow[i], allow[i]], color="#0f172a", lw=2.0, ls="--")
@@ -1452,13 +1486,12 @@ def plot_study4_suite(data_dir: Path, out_dir: Path) -> None:
                 btxt = f"{st}\nSF={sf:.1f}x\nTmax={tlim:.0f}C" if sf < 99.0 else f"{st}\nSF>99x\nTmax={tlim:.0f}C"
             bcol = "#15803d" if st == "PASS" else ("#b45309" if st == "MARGINAL" else "#b91c1c")
             ax.text(i, by, btxt, ha="center", va="bottom", fontsize=6.8, fontweight="bold", color=bcol)
-        ax.plot([], [], color="#0f172a", lw=2.0, ls="--", label="allowable bond shear limit (MPa)")
         ax.set_xticks(x)
         ax.set_xticklabels(adf["label"], rotation=18, ha="right", fontsize=8.0)
         ax.set_ylabel("Volkersen edge shear stress (MPa)")
         ax.set_ylim(0.0, ymax_b)
         ax.set_title(f"Mechanical, thermal & process check ({prof_id}, {sub_name})")
-        ax.legend(frameon=False, fontsize=7.6, loc="upper left")
+        ax.legend(handles=h_leg, frameon=False, fontsize=7.6, loc="upper left")
 
         fig.savefig(out_dir / "10_study4_bondline_adhesives.png", dpi=180)
         plt.close(fig)

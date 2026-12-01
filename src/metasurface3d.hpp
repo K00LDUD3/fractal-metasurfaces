@@ -1073,8 +1073,9 @@ template <ex::FieldBackend B>
     //    Exact electrical thickness match to active flight-regime profile:
     //    d_lam0 = (cfg.coat_max_x - cfg.coat_min_x) * cfg.carrier_f0 (e.g. 0.440 lambda_0 = 13.2 mm @ 10 GHz)
     const size_t n_layers        = std::max<size_t>(2, cfg.num_layers);
-    const size_t cells_per_layer = 4;
-    const size_t coat_nx         = n_layers * cells_per_layer; // 16 cells for 4-ply subsonic
+    const double d_lam0          = (cfg.coat_max_x - cfg.coat_min_x) * cfg.carrier_f0;
+    const size_t cells_per_layer = (d_lam0 > 0.78) ? 5 : 4;
+    const size_t coat_nx         = n_layers * cells_per_layer; // 16 (sub), 20 (super), 25 (hyper)
     const size_t ny              = 16;
     const size_t nz              = 16;
     const size_t n_pml           = 10;
@@ -1082,13 +1083,12 @@ template <ex::FieldBackend B>
     const size_t rx_ix           = 16;
     const size_t plasma_ix_min   = 20;
     const size_t coat_ix_min     = 24;
-    const size_t coat_ix_max     = coat_ix_min + coat_nx;      // 40 for 4-ply
-    const size_t nx              = coat_ix_max + 16;           // 56 for 4-ply (16 cells right PEC/CPML)
+    const size_t coat_ix_max     = coat_ix_min + coat_nx;
+    const size_t nx              = coat_ix_max + 16;
     const size_t n_cells         = nx * ny * nz;
     const size_t n_coat_cells    = coat_nx * ny * nz;
 
     const double dx         = 1.0 / 96.0;
-    const double d_lam0     = (cfg.coat_max_x - cfg.coat_min_x) * cfg.carrier_f0;
     const double f0_3d      = d_lam0 / (static_cast<double>(coat_nx) * dx);
     const double T0_3d      = 1.0 / f0_3d;
     const double pitch_lam0 = static_cast<double>(ny) * dx * f0_3d;
@@ -1604,12 +1604,12 @@ template <ex::FieldBackend B>
         return static_cast<Scalar>(core.kappa) + w_k * (ks_c - static_cast<Scalar>(core.kappa));
     };
 
-    auto solve_aero_u1_3d = [&](const Float &kap_coat_det, double h_aero_val,
-                                double t_rec_ref, double t_back_ref, double t_atm_ref,
-                                const Bondline3D &bond) -> Float {
+    auto solve_aero_u1_3d_rad = [&](const Float &kap_coat_det, double h_aero_val,
+                                    double t_rec_ref, double t_back_ref, double t_atm_ref,
+                                    const Bondline3D &bond) -> std::pair<Float, double> {
         double h_rad = 0.0;
         Float u1     = B::zeros(n_coat_cells);
-        const int n_it = (cfg.rad_emissivity > 1e-4 && t_rec_ref > 250.0) ? 3 : 1;
+        const int n_it = (cfg.rad_emissivity > 1e-4 && t_rec_ref > 250.0) ? 4 : 1;
         for (int it = 0; it < n_it; ++it) {
             auto mv = [&](const Float &v) -> Float {
                 return cg.apply_thermal_spd(v, kap_coat_det, h_aero_val + h_rad, bond.th_frac_val, bond.kappa);
@@ -1631,7 +1631,12 @@ template <ex::FieldBackend B>
                 h_rad = h_rad_wm2k * (0.025 / 120.0);
             }
         }
-        return u1;
+        return { std::move(u1), h_rad };
+    };
+    auto solve_aero_u1_3d = [&](const Float &kap_coat_det, double h_aero_val,
+                                double t_rec_ref, double t_back_ref, double t_atm_ref,
+                                const Bondline3D &bond) -> Float {
+        return solve_aero_u1_3d_rad(kap_coat_det, h_aero_val, t_rec_ref, t_back_ref, t_atm_ref, bond).first;
     };
 
     auto build_taero_full = [&](const Float &u1_coat, double t_rec, double t_back) -> Float {
@@ -1768,7 +1773,7 @@ template <ex::FieldBackend B>
                 return rs;
             };
             auto term_loss = [&](const ex::SimulationState<B> &yf, Scalar) -> Float {
-                Float rho_f  = embed_coat_to_full(rho_c_leaf) * active_coat;
+                Float rho_f  = dr::detach(embed_coat_to_full(rho_c_leaf) * active_coat);
                 Float t_phys = (embed_coat_to_full(taero_c_leaf) * active_coat) + yf.field(r_ids.temp);
                 return eval_thermal_viol_loss(rho_f, t_phys, w_l_det);
             };
@@ -1861,20 +1866,6 @@ template <ex::FieldBackend B>
         return 2.0 * std::pow(0.10 / 2.0, f);
     };
 
-    std::ofstream conv_csv(study_dir / "study4_convergence.csv", std::ios::trunc);
-    EXIGENCE_CHECK(conv_csv.is_open(), "Failed to open study4_convergence.csv");
-    conv_csv << "epoch,beta,tau,total_loss,phys_loss,L_eroded,L_nominal,L_dilated,"
-             << "A_0,A_30s,A_30p,A_45s_p0,A_45p_p0,A_45s_p45,A_45p_p45,"
-             << "peak_temp,thermal_viol,vol_frac,grayness,discreteness,areal_mass,areal_cost,hurst\n"
-             << std::setprecision(8);
-
-    std::ofstream hist_csv(study_dir / "study4_layer_history.csv", std::ios::trunc);
-    EXIGENCE_CHECK(hist_csv.is_open(), "Failed to open study4_layer_history.csv");
-    hist_csv << "epoch,layer";
-    for (size_t k = 0; k < kNumMats; ++k)
-        hist_csv << ",p_" << catalog[k].name;
-    hist_csv << "\n" << std::setprecision(6);
-
     Study4Summary summary;
     summary.design_dofs  = ds.total_dofs();
     summary.d_lam0       = d_lam0;
@@ -1882,17 +1873,7 @@ template <ex::FieldBackend B>
     summary.pitch_lam0   = pitch_lam0;
     summary.pitch_mm_ref = pitch_mm;
 
-    const Scalar vol_cap    = Scalar(0.62);
-    const Scalar w_vol      = Scalar(12.0);
-    const Scalar w_tv       = Scalar(0.010);
-    const Scalar w_mass_lin = Scalar(0.025);
-    const Scalar w_mass_cap = Scalar(1.80);
-    const Scalar w_cost     = static_cast<Scalar>(cfg.cost_weight);
-    auto apply_skin = [](const Float &rho_c, const Float &skin_m) -> Float {
-        return dr::maximum(rho_c, skin_m);
-    };
-
-    // Fast exact re-audit path when --epochs 0 is passed on an existing study4 output directory
+    // Fast exact re-audit path when --epochs 0 is passed (MUST run BEFORE opening/truncating conv_csv & hist_csv!)
     if (n_ep == 0 && std::filesystem::exists(study_dir / "study4_volume.csv") &&
         std::filesystem::exists(study_dir / "study4_layers.csv")) {
         std::vector<size_t> lw_loaded(n_layers, 0);
@@ -1993,6 +1974,30 @@ template <ex::FieldBackend B>
         return summary;
     }
 
+    std::ofstream conv_csv(study_dir / "study4_convergence.csv", std::ios::trunc);
+    EXIGENCE_CHECK(conv_csv.is_open(), "Failed to open study4_convergence.csv");
+    conv_csv << "epoch,beta,tau,total_loss,phys_loss,L_eroded,L_nominal,L_dilated,"
+             << "A_0,A_30s,A_30p,A_45s_p0,A_45p_p0,A_45s_p45,A_45p_p45,"
+             << "peak_temp,thermal_viol,vol_frac,grayness,discreteness,areal_mass,areal_cost,hurst\n"
+             << std::setprecision(8);
+
+    std::ofstream hist_csv(study_dir / "study4_layer_history.csv", std::ios::trunc);
+    EXIGENCE_CHECK(hist_csv.is_open(), "Failed to open study4_layer_history.csv");
+    hist_csv << "epoch,layer";
+    for (size_t k = 0; k < kNumMats; ++k)
+        hist_csv << ",p_" << catalog[k].name;
+    hist_csv << "\n" << std::setprecision(6);
+
+    const Scalar vol_cap    = Scalar(0.62);
+    const Scalar w_vol      = Scalar(12.0);
+    const Scalar w_tv       = Scalar(0.010);
+    const Scalar w_mass_lin = Scalar(0.025);
+    const Scalar w_mass_cap = Scalar(1.80);
+    const Scalar w_cost     = static_cast<Scalar>(cfg.cost_weight);
+    auto apply_skin = [](const Float &rho_c, const Float &skin_m) -> Float {
+        return dr::maximum(rho_c, skin_m);
+    };
+
     for (size_t ep = 0; ep < n_ep; ++ep) {
         const auto ep_t0    = std::chrono::steady_clock::now();
         const Scalar beta_s = static_cast<Scalar>(beta_at_ep(ep));
@@ -2011,6 +2016,7 @@ template <ex::FieldBackend B>
         Float rt_det, re_det, rn_det, rd_det;
         Float eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det;
         Float kap_c_det, u1_c_det, taero_hot_c, taero_cool_c;
+        double h_rad_ep = 0.0;
         std::array<Float, kNumMats> w_l_det;
         {
             dr::suspend_grad<Float> no_grad;
@@ -2030,7 +2036,9 @@ template <ex::FieldBackend B>
             kap_c_det  = make_kap_coat(rn_det, kap_l_det);
             dr::eval(rt_det, re_det, rn_det, rd_det, eps_l_det, sige_l_det, mu_l_det, sigm_l_det, kap_l_det, kap_c_det);
 
-            u1_c_det     = solve_aero_u1_3d(kap_c_det, cfg.h_aero_conv, t_rec_hot, t_back_hot, -50.0, active_bond);
+            auto [u1_tmp, hr_tmp] = solve_aero_u1_3d_rad(kap_c_det, cfg.h_aero_conv, t_rec_hot, t_back_hot, -50.0, active_bond);
+            u1_c_det     = std::move(u1_tmp);
+            h_rad_ep     = hr_tmp;
             taero_hot_c  = static_cast<Scalar>(t_back_hot)  + static_cast<Scalar>(t_rec_hot - t_back_hot) * u1_c_det;
             taero_cool_c = static_cast<Scalar>(t_back_cool) + static_cast<Scalar>(t_rec_cool - t_back_cool) * u1_c_det;
             dr::eval(taero_hot_c, taero_cool_c);
@@ -2169,9 +2177,9 @@ template <ex::FieldBackend B>
         }
         dr::eval(dL_drn, dL_dre, dL_drd, dL_deps, dL_dsig, dL_dmu, dL_dsm, dL_dkap, dL_du1);
 
-        // 3. Exact O(1)-tape 3D steady-state thermal IFT adjoint (dL/dkap_coat)
+        // 3. Exact O(1)-tape 3D steady-state thermal IFT adjoint (including radiative cooling h_rad_ep!)
         auto aero_mv = [&](const Float &v) -> Float {
-            return cg.apply_thermal_spd(v, kap_c_det, cfg.h_aero_conv, active_bond.th_frac_val, active_bond.kappa);
+            return cg.apply_thermal_spd(v, kap_c_det, cfg.h_aero_conv + h_rad_ep, active_bond.th_frac_val, active_bond.kappa);
         };
         Float lam_th = ex::solve_linear_adjoint<B>(aero_mv, dL_du1, true, cg_cfg).solution;
         dr::eval(lam_th);
@@ -2201,7 +2209,7 @@ template <ex::FieldBackend B>
         Float cte_a = ex::mix_material_property<B>(std::span<const Float>(w_a), std::span<const Scalar>(cte_cat));
 
         Float kap_c_a   = make_kap_coat(rn_a, kap_a);
-        Float th_ift    = -dr::sum(lam_th * cg.apply_thermal_spd(u1_c_det, kap_c_a, cfg.h_aero_conv,
+        Float th_ift    = -dr::sum(lam_th * cg.apply_thermal_spd(u1_c_det, kap_c_a, cfg.h_aero_conv + h_rad_ep,
                                                                   active_bond.th_frac_val, active_bond.kappa));
 
         Float vol_f     = dr::sum(rn_a) * inv_coat_n;
@@ -2235,9 +2243,13 @@ template <ex::FieldBackend B>
             cte_pen = static_cast<Scalar>(cfg.cte_weight) * (dr::sum(dc_int * dc_int) + Scalar(2.5) * dr::sum(dc_pec * dc_pec));
         }
 
+        Float th_mat_pen = eval_thermal_viol_loss(dr::detach(embed_coat_to_full(rn_a)),
+                                                  embed_coat_to_full(taero_hot_c), w_a);
+
         Float reg_l = w_vol * vol_over * vol_over + w_bin * gray_f + w_tv * tv_f +
                       w_mass_lin * areal_m + w_mass_cap * m_over * m_over +
-                      w_cost * areal_c + w_disc * (Scalar(1) - disc_f) + cte_pen;
+                      w_cost * areal_c + w_disc * (Scalar(1) - disc_f) + cte_pen +
+                      Scalar(2.5) * th_mat_pen;
 
         Float surr = dr::sum(re_a * dL_dre + rn_a * dL_drn + rd_a * dL_drd) +
                      dr::sum(eps_a * dL_deps + sig_a * dL_dsig + mu_a * dL_dmu +
@@ -2638,7 +2650,12 @@ template <ex::FieldBackend B>
         auto cb_ferr = active_bond.view(&f_ltc, &f_ltc, core);
 
         const std::array<size_t, 3> sw_ci { 0, 3, 4 }; // 0deg, 45deg p0 s-pol, 45deg p0 p-pol
-        for (double ts : { 25.0, 100.0, 180.0, 220.0, 300.0, 420.0, 550.0, 650.0 }) {
+        std::vector<double> t_sweep_pts { 25.0, 100.0, 180.0, 220.0, 300.0, 420.0, 550.0, 650.0 };
+        if (!cfg.use_polymer_cat) {
+            t_sweep_pts.push_back(900.0);
+            t_sweep_pts.push_back(1150.0);
+        }
+        for (double ts : t_sweep_pts) {
             Float ta_uni = coat_win_cc * static_cast<Scalar>(ts);
             dr::eval(ta_uni);
             for (size_t ci : sw_ci) {
