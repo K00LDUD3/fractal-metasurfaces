@@ -536,7 +536,7 @@ Chronological record of changes, runs, failures, fixes, and observations for `fr
 
 ---
 
-## Entry 12 — v11.1.1: Full 3D Periodic/Bloch D4-Isotropic Engine & Subsonic Track (.1) with Dielectric Outer Fairing and 3D Visual Inspection Pack
+## 1st DEC 2026 — Entry 12 — v11.1.1: Full 3D Periodic/Bloch D4-Isotropic Engine & Subsonic Track (.1) with Dielectric Outer Fairing and 3D Visual Inspection Pack
 
 ### Engineering Motivation
 Following the `v10.1.1` 2D subsonic baseline, two major structural upgrades were needed to move from 2D ridges (which are intrinsically anisotropic between ridges and cross-ridges) to a genuinely isotropic, physically buildable 3D coating:
@@ -590,7 +590,7 @@ Following the `v10.1.1` 2D subsonic baseline, two major structural upgrades were
 
 ---
 
-## Entry 13 — v11.3.1: 3D Supersonic All-Ceramic Coating (Track .3, Ti-6Al-4V + Active Ti Braze, Zero Air Pockets) & v11.1.1 Plot Restore
+## 1st DEC 2026 — Entry 13 — v11.3.1: 3D Supersonic All-Ceramic Coating (Track .3, Ti-6Al-4V + Active Ti Braze, Zero Air Pockets) & v11.1.1 Plot Restore
 
 ### Engineering Motivation & Issues Fixed
 1. **Restoring `v11.1.1` `01` / `04` plots:** Running `--epochs 0` to replay `study4_amplitude_audit.csv` in Entry 12 had opened `study4_convergence.csv` and `study4_layer_history.csv` with `std::ios::trunc` before the early return, leaving `01_study4_convergence.png` and `04_study4_layer_evolution.png` blank. Moved the `--epochs 0` early-return path ahead of CSV truncation in `src/metasurface3d.hpp`, added empty-CSV guards in `scripts/plot_results_3d.py`, and re-ran deterministic `v11.1.1` (`97.17%` broadband, `18.53 kg/m^2`, `22.97%` Rozanov — bit-for-bit identical) to restore full `01`/`04` plots alongside firmer solid-core cutaway rendering (`alpha = 0.38`) showing zero air pockets.
@@ -632,7 +632,7 @@ Following the `v10.1.1` 2D subsonic baseline, two major structural upgrades were
 
 ---
 
-## Entry 14 — v11.4.1: 3D Hypersonic All-Ceramic Coating (Track .4, Metallized C/SiC + Co-Sintered C/SiC, Zero Air Pockets, 1150 C Envelope)
+## 1st DEC 2026 — Entry 14 — v11.4.1: 3D Hypersonic All-Ceramic Coating (Track .4, Metallized C/SiC + Co-Sintered C/SiC, Zero Air Pockets, 1150 C Envelope)
 
 ### Engineering Motivation & Optimization Fix
 On the first hypersonic attempt (`T_rec = 1150 C`), early uniform material mixing (`tau = 2.0`) caused large `NiZn_Ferrite`/`Quartz_Polyimide` ceiling penalties (`loss = 6.96`) whose gradient w.r.t. density `rho` initially crushed solid fill down to `25%` before low-temperature materials purged (`70.6%` absorption). Detaching `rho` inside both `term_loss` and Step 4's `th_mat_pen` ensured thermal ceiling penalties act purely on material selection and temperature (never deleting the ceramic domes), immediately unlocking full convergence.
